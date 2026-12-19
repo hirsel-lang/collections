@@ -30,17 +30,42 @@ structures for Hirsel packages, depending only on toolchain `std@1`.
   `test`, `count_ones`, `is_empty`, `first_set`, `next_set_from`, `union`,
   `intersect`, `difference`, `symmetric_difference`, `is_subset`,
   `is_disjoint`, `same_bits`, and `to_indices`.
+- **`heap`** extends the toolchain's binary min-heap `heap.Heap[T]` for ordered
+  values. Use core `heap.new`, `push`, `pop`, `peek` and `len` with the same queue.
+  `collections.heap.from_list(take items)` uses Floyd heapification in O(n).
+  `replace` inserts and returns the previous minimum, or `None` if empty.
+  `top_k(items, k)` returns up to k largest values in descending order, including
+  duplicates, and stores at most k values. It accepts zero and oversized bounds.
+- **`radix`** provides a path-compressed `RadixTree[V]` for arbitrary `Bytes`,
+  including the empty key. `insert` and `remove` return the previous value.
+  `get` borrows an exact match and `len` counts stored keys. For shareable
+  values, `longest_prefix` returns the matched byte length and value, and
+  `prefix_scan` returns owned key-value pairs in unsigned byte order.
+- **`dlist`** provides an indexed doubly linked `DList[T]`. `push_front` and
+  `push_back` return stable handles. Use `front`, `back`, `next`, `prev` and
+  `get` to navigate. `move_to_front` and `move_to_back` preserve handles.
+  `remove`, `pop_front` and `pop_back` invalidate the removed handle even when
+  its slot is reused. `insert_before` and `insert_after` return the input in
+  `Error` on an invalid handle. Handles are local to the issuing list. Other
+  lists may issue identical handles. Handle operations take O(1) time, with
+  amortized O(1) insertion as storage grows.
+
+See the [packed consumer](examples/consumer/main.hirsel) for examples.
 
 ## Authority
 
-Every module and export is completely pure (`[]` authority).
+The package requires no authority (`[]`). The packed audit checks every export
+for effects. Hirsel reports a conditional verdict because `lru.with_get_mut`
+takes a caller-supplied function. The three modules added in 1.1.0 carry no
+callbacks or authority.
 
 ## Verification
 
 ```sh
 hirsel fmt --check .
-hirsel check .
-hirsel test . --rerun
+hirsel check . --locked
+hirsel test . --locked --rerun --backend cranelift,llvm
+tools/check-packed
 hirsel pack . --frozen --output collections.hpkg
 ```
 

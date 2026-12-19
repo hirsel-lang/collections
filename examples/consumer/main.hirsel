@@ -1,0 +1,18 @@
+pub fn main() -> Result[(), Exit] {
+    let priorities: List[u64] = [9, 2, 5]
+    assert(collections.heap.top_k(priorities, 2) == [9u64, 5u64])
+    let mut queue = collections.heap.from_list(take priorities)
+    assert(collections.heap.replace(mut queue, 7u64) == Some(2u64))
+    heap.push(mut queue, 3u64)
+    assert(heap.pop(mut queue) == Some(3u64))
+
+    let mut routes: collections.radix.RadixTree[u64] = collections.radix.new()
+    let _ = collections.radix.insert(mut routes, b"/docs", 8u64)
+    assert(collections.radix.longest_prefix(routes, b"/docs/api") == Some((5u64, 8u64)))
+
+    let mut work: collections.dlist.DList[u64] = collections.dlist.new()
+    let id = collections.dlist.push_back(mut work, 42u64)
+    assert(collections.dlist.remove(mut work, id) == Some(42u64))
+    assert(!collections.dlist.contains(work, id))
+    Ok(())
+}

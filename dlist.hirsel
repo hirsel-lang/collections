@@ -1,0 +1,189 @@
+//! Indexed doubly linked list. Handles belong to the list that issued them.
+//! Slot zero is the circular sentinel. Free slots reuse the next link.
+
+pub opaque type Handle: key + send {
+    slot: u64,
+    generation: u64,
+}
+
+type Node[T]: shareable + send {
+    prev: u64,
+    next: u64,
+    generation: u64,
+    value: Option[T],
+}
+
+pub opaque type DList[T]: shareable + send {
+    nodes: List[Node[T]],
+    free: u64,
+    count: u64,
+}
+
+pub fn new[T]() -> DList[T] {
+    let mut nodes: List[Node[T]] = list.new()
+    list.push(mut nodes, Node(prev: 0, next: 0, generation: 0, value: None))
+    DList(nodes: take nodes, free: 0, count: 0)
+}
+
+pub fn len[T](xs: DList[T]) -> u64 noalloc {
+    xs.count
+}
+
+pub fn is_empty[T](xs: DList[T]) -> bool noalloc {
+    xs.count == 0
+}
+
+pub fn contains[T](xs: DList[T], h: Handle) -> bool noalloc {
+    h.slot != 0
+        && h.slot < list.len(xs.nodes)
+        && xs.nodes[h.slot].generation == h.generation
+        && option.is_some(xs.nodes[h.slot].value)
+}
+
+pub fn get[T](xs: DList[T], h: Handle) -> Option[View[T]] in xs noalloc {
+    if !contains(xs, h) {
+        return None
+    }
+    match xs.nodes[h.slot].value {
+        Some(v) => Some(v),
+        None => None,
+    }
+}
+
+fn handle[T](xs: DList[T], slot: u64) -> Option[Handle] noalloc {
+    if slot == 0 {
+        return None
+    }
+    Some(Handle(slot, generation: xs.nodes[slot].generation))
+}
+
+pub fn front[T](xs: DList[T]) -> Option[Handle] noalloc {
+    handle(xs, xs.nodes[0].next)
+}
+
+pub fn back[T](xs: DList[T]) -> Option[Handle] noalloc {
+    handle(xs, xs.nodes[0].prev)
+}
+
+pub fn next[T](xs: DList[T], h: Handle) -> Option[Handle] noalloc {
+    if !contains(xs, h) {
+        return None
+    }
+    handle(xs, xs.nodes[h.slot].next)
+}
+
+pub fn prev[T](xs: DList[T], h: Handle) -> Option[Handle] noalloc {
+    if !contains(xs, h) {
+        return None
+    }
+    handle(xs, xs.nodes[h.slot].prev)
+}
+
+fn link[T](mut xs: DList[T], left: u64, right: u64) noalloc {
+    xs.nodes[left].next = right
+    xs.nodes[right].prev = left
+}
+
+fn detach[T](mut xs: DList[T], slot: u64) noalloc {
+    let left = xs.nodes[slot].prev
+    let right = xs.nodes[slot].next
+    link(mut xs, left, right)
+}
+
+fn attach[T](mut xs: DList[T], slot: u64, right: u64) noalloc {
+    let left = xs.nodes[right].prev
+    link(mut xs, left, slot)
+    link(mut xs, slot, right)
+}
+
+fn insert[T](mut xs: DList[T], right: u64, take value: T) -> Handle {
+    let mut slot = xs.free
+    if slot == 0 {
+        slot = list.len(xs.nodes)
+        list.push(mut xs.nodes, Node(prev: 0, next: 0, generation: 0, value: Some(take value)))
+    } else {
+        xs.free = xs.nodes[slot].next
+        let _ = replace(mut xs.nodes[slot].value, Some(take value))
+    }
+    attach(mut xs, slot, right)
+    xs.count += 1
+    Handle(slot, generation: xs.nodes[slot].generation)
+}
+
+pub fn push_front[T](mut xs: DList[T], take value: T) -> Handle {
+    let first = xs.nodes[0].next
+    insert(mut xs, first, take value)
+}
+
+pub fn push_back[T](mut xs: DList[T], take value: T) -> Handle {
+    insert(mut xs, 0, take value)
+}
+
+/// Return the input unchanged if the handle is invalid.
+pub fn insert_before[T](mut xs: DList[T], h: Handle, take value: T) -> Result[Handle, T] {
+    if !contains(xs, h) {
+        return Error(take value)
+    }
+    Ok(insert(mut xs, h.slot, take value))
+}
+
+/// Return the input unchanged if the handle is invalid.
+pub fn insert_after[T](mut xs: DList[T], h: Handle, take value: T) -> Result[Handle, T] {
+    if !contains(xs, h) {
+        return Error(take value)
+    }
+    let right = xs.nodes[h.slot].next
+    Ok(insert(mut xs, right, take value))
+}
+
+fn unlink[T](mut xs: DList[T], slot: u64) -> Option[T] {
+    if slot == 0 {
+        return None
+    }
+    detach(mut xs, slot)
+    xs.count -= 1
+    // Retire a slot permanently instead of reviving a stale handle on wrap.
+    if xs.nodes[slot].generation < 0xffffffffffffffff {
+        xs.nodes[slot].generation += 1
+        xs.nodes[slot].next = xs.free
+        xs.free = slot
+    }
+    replace(mut xs.nodes[slot].value, None)
+}
+
+pub fn remove[T](mut xs: DList[T], h: Handle) -> Option[T] {
+    if !contains(xs, h) {
+        return None
+    }
+    unlink(mut xs, h.slot)
+}
+
+pub fn pop_front[T](mut xs: DList[T]) -> Option[T] {
+    let first = xs.nodes[0].next
+    unlink(mut xs, first)
+}
+
+pub fn pop_back[T](mut xs: DList[T]) -> Option[T] {
+    let last = xs.nodes[0].prev
+    unlink(mut xs, last)
+}
+
+/// Moves preserve all handles and return false for an invalid handle.
+pub fn move_to_front[T](mut xs: DList[T], h: Handle) -> bool noalloc {
+    if !contains(xs, h) {
+        return false
+    }
+    detach(mut xs, h.slot)
+    let first = xs.nodes[0].next
+    attach(mut xs, h.slot, first)
+    true
+}
+
+pub fn move_to_back[T](mut xs: DList[T], h: Handle) -> bool noalloc {
+    if !contains(xs, h) {
+        return false
+    }
+    detach(mut xs, h.slot)
+    attach(mut xs, h.slot, 0)
+    true
+}

@@ -1,0 +1,119 @@
+@test
+fn split_collapse_and_reinsert_owned_values() -> Result[(), String] {
+    let mut t: radix.RadixTree[String] = radix.new()
+    assert(radix.longest_prefix(t, b"") == None)
+    assert(radix.insert(mut t, b"carton", string.from("box")) == None)
+    assert(radix.insert(mut t, b"carpet", string.from("rug")) == None)
+    assert(radix.remove(mut t, b"car") == None)
+    assert(radix.insert(mut t, b"cart", string.from("wagon")) == None)
+    assert(radix.insert(mut t, b"", string.from("default")) == None)
+    assert(radix.insert(mut t, b"cart", string.from("trolley")) == Some("wagon"))
+    assert(radix.len(t) == 4)
+    assert(option.is_none(radix.get(t, b"carto")))
+    assert(radix.longest_prefix(t, b"cartoon") == Some((4u64, "trolley")))
+    assert(radix.longest_prefix(t, b"carp") == Some((0u64, "default")))
+    assert(
+        radix.prefix_scan(t, b"ca")
+            == [(b"carpet", "rug"), (b"cart", "trolley"), (b"carton", "box")],
+    )
+    assert(radix.remove(mut t, b"cart") == Some("trolley"))
+    assert(radix.remove(mut t, b"carpet") == Some("rug"))
+    assert(radix.prefix_scan(t, b"carto") == [(b"carton", "box")])
+    assert(radix.insert(mut t, b"car", string.from("auto")) == None)
+    assert(radix.remove(mut t, b"") == Some("default"))
+    assert(radix.longest_prefix(t, b"cat") == None)
+    assert(radix.longest_prefix(t, b"carton") == Some((6u64, "box")))
+    assert(radix.longest_prefix(t, b"carts") == Some((3u64, "auto")))
+    Ok(())
+}
+
+@test
+fn every_byte_and_long_shared_prefix() -> Result[(), String] {
+    let mut t: radix.RadixTree[u64] = radix.new()
+    let mut key: Bytes = []
+    list.fill(mut key, 1024, 0u8)
+    for i in 0u64 .. 256 {
+        let b: u8 = int.narrow(255 - i)
+        list.push(mut key, b)
+        assert(radix.insert(mut t, key, i) == None)
+        let _ = list.pop(mut key)
+    }
+    let entries = radix.prefix_scan(t, key)
+    assert(list.len(entries) == 256)
+    for i in 0u64 .. 256 {
+        let b: u8 = int.narrow(i)
+        list.push(mut key, b)
+        assert(entries[i].0 == key && entries[i].1 == 255 - i)
+        assert(radix.remove(mut t, key) == Some(255 - i))
+        let _ = list.pop(mut key)
+    }
+    assert(radix.len(t) == 0)
+    assert(list.len(radix.prefix_scan(t, b"")) == 0)
+    Ok(())
+}
+
+fn compare_scan(t: radix.RadixTree[u64], model: Map[Bytes, u64], keys: List[Bytes], query: Bytes) {
+    let mut expected: List[(Bytes, u64)] = []
+    let mut best: Option[(u64, u64)] = None
+    for key in keys {
+        if let Some(value) = map.get(model, key) {
+            if std.list.starts_with(key, query) {
+                list.push(mut expected, (clone(key), value))
+            }
+            // Prefixes of a common query occur shortest first in byte order.
+            if std.list.starts_with(query, key) {
+                best = Some((list.len(key), value))
+            }
+        }
+    }
+    assert(radix.prefix_scan(t, query) == expected)
+    assert(radix.longest_prefix(t, query) == best)
+    assert(option.copied(radix.get(t, query)) == option.copied(map.get(model, query)))
+}
+
+@test
+fn updates_and_scans_match_a_map() -> Result[(), String] {
+    let mut keys: List[
+        Bytes,
+    ] = [
+        b"",
+        b"a",
+        b"alpha",
+        b"alpine",
+        b"al",
+        b"b",
+        b"bee",
+        b"beta",
+        b"bet",
+        b"be",
+        b"alps",
+        b"alphabet",
+        [0u8, 255u8],
+        [0u8],
+        [255u8],
+        [255u8, 0u8],
+    ]
+    list.sort_ordered(mut keys)
+    let mut t: radix.RadixTree[u64] = radix.new()
+    let mut model: Map[Bytes, u64] = map.new()
+    let mut seed = 41u64
+    for i in 0u64 .. 320 {
+        seed = (seed * 48271) % 2147483647
+        let key = view keys[seed % list.len(keys)]
+        let old = option.copied(map.get(model, key))
+        if seed % 3 == 0 {
+            assert(radix.remove(mut t, key) == old)
+            let _ = map.remove(mut model, key)
+        } else {
+            assert(radix.insert(mut t, key, i) == old)
+            map.insert(mut model, clone(key), i)
+        }
+        assert(radix.len(t) == map.len(model))
+        compare_scan(t, model, keys, key)
+        compare_scan(t, model, keys, b"")
+        compare_scan(t, model, keys, b"alp")
+        compare_scan(t, model, keys, b"alphabetical")
+        compare_scan(t, model, keys, keys[(seed / 32) % list.len(keys)])
+    }
+    Ok(())
+}

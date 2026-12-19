@@ -1,0 +1,74 @@
+//! Extend core heap.Heap so existing min-heaps work with these operations.
+//! Use heap.new, heap.push, heap.peek and heap.pop as usual.
+
+pub fn is_empty[T: ordered](h: heap.Heap[T]) -> bool noalloc {
+    heap.len(h) == 0
+}
+
+// Children below start are already heaps. The exclusive end lets top_k
+// reuse the same storage for its heap and its sorted suffix.
+fn sift_down[T: ordered](mut items: List[T], start: u64, end: u64) {
+    let mut at = start
+    while at < end / 2 {
+        let mut child = at * 2 + 1
+        if child + 1 < end && items[child + 1] < items[child] {
+            child += 1
+        }
+        if !(items[child] < items[at]) {
+            break
+        }
+        list.swap(mut items, at, child)
+        at = child
+    }
+}
+
+fn heapify[T: ordered](mut items: List[T]) {
+    let n = list.len(items)
+    let mut i = n / 2
+    while i > 0 {
+        i -= 1
+        sift_down(mut items, i, n)
+    }
+}
+
+/// Floyd's linear-time heap construction. Core's storage is opaque, so move
+/// items in breadth-first order. Each push already satisfies its parent.
+pub fn from_list[T: ordered](take items: List[T]) -> heap.Heap[T] {
+    heapify(mut items)
+    std.list.reverse(mut items)
+    let mut h: heap.Heap[T] = heap.new()
+    while let Some(take item) = list.pop(mut items) {
+        heap.push(mut h, take item)
+    }
+    take h
+}
+
+/// Return the previous minimum. On an empty heap insert value and return None.
+pub fn replace[T: ordered](mut h: heap.Heap[T], take value: T) -> Option[T] {
+    let old = heap.pop(mut h)
+    heap.push(mut h, take value)
+    take old
+}
+
+/// Largest k values in descending order, including ties. Holds at most k items.
+pub fn top_k[T: ordered + shareable](items: List[T], k: u64) -> List[T] {
+    let n = order.min(k, list.len(items))
+    if n == 0 {
+        return list.new()
+    }
+    let mut best: List[T] = clone(list.slice(items, 0, n))
+    heapify(mut best)
+    for i in n .. list.len(items) {
+        if best[0] < items[i] {
+            let _ = core.replace(mut best[0], clone(items[i]))
+            sift_down(mut best, 0, n)
+        }
+    }
+    let mut end = n
+    while end > 1 {
+        end -= 1
+        list.swap(mut best, 0, end)
+        sift_down(mut best, 0, end)
+    }
+    take best
+}

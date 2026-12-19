@@ -1,9 +1,9 @@
 pkg_v1.Package(
     name: "hirsel.ai/collections",
-    version: "1.0.0",
+    version: "1.1.0",
     min_hirsel: "0.5.0",
     description: Some(
-        "Pure-Hirsel indexed and bounded collections: string interner, ring buffer, LRU cache, and dense bitset.",
+        "Pure string interner, ring buffer, LRU cache, bitset, binary heap, byte trie and indexed doubly linked list.",
     ),
     topics: Some(["collections", "intern", "ring", "lru", "bitset"]),
     charge: ChargeV1,
@@ -12,6 +12,9 @@ pkg_v1.Package(
         ("ring.hirsel", "ring"),
         ("lru.hirsel", "lru"),
         ("bitset.hirsel", "bitset"),
+        ("dlist.hirsel", "dlist"),
+        ("radix.hirsel", "radix"),
+        ("heap.hirsel", "heap"),
     ],
     dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
     tests: Some(Tests(
@@ -20,6 +23,9 @@ pkg_v1.Package(
             ("laws/ring_laws.hirsel", "ring_laws"),
             ("laws/lru_laws.hirsel", "lru_laws"),
             ("laws/bitset_laws.hirsel", "bitset_laws"),
+            ("laws/dlist_laws.hirsel", "dlist_laws"),
+            ("laws/radix_laws.hirsel", "radix_laws"),
+            ("laws/heap_laws.hirsel", "heap_laws"),
         ],
         root_limit: Some(268435456),
         grants: [],

@@ -1,0 +1,78 @@
+@test
+fn empty_and_singleton_replacement() -> Result[(), String] {
+    let mut h: heap.Heap[u64] = heap.new()
+    assert(heap.is_empty(h))
+    assert(heap.pop(mut h) == None)
+    assert(option.copied(heap.peek(h)) == None)
+    assert(heap.replace(mut h, 5u64) == None)
+    assert(heap.replace(mut h, 1u64) == Some(5u64))
+    assert(heap.pop(mut h) == Some(1u64))
+    assert(heap.is_empty(h))
+    Ok(())
+}
+
+@test
+fn owned_values_and_ties() -> Result[(), String] {
+    let names: List[String] = ["z", "aa", "a", "aa"]
+    assert(heap.top_k(names, 3) == ["z", "aa", "aa"])
+    let mut h = heap.from_list(take names)
+    assert(heap.replace(mut h, string.from("b")) == Some("a"))
+    assert(heap.pop(mut h) == Some("aa"))
+    assert(heap.pop(mut h) == Some("aa"))
+    assert(heap.pop(mut h) == Some("b"))
+    assert(heap.pop(mut h) == Some("z"))
+    Ok(())
+}
+
+@test
+fn floyd_and_top_k_match_sort_at_every_boundary() -> Result[(), String] {
+    let mut input: List[u64] = []
+    for n in 0u64 .. 67 {
+        let mut sorted: List[u64] = clone(input)
+        list.sort_ordered(mut sorted)
+        let mut h = heap.from_list(clone(input))
+        assert(heap.len(h) == n)
+        for value in sorted {
+            assert(option.copied(heap.peek(h)) == Some(value))
+            assert(heap.pop(mut h) == Some(value))
+        }
+        assert(heap.pop(mut h) == None)
+        std.list.reverse(mut sorted)
+        let limits: List[u64] = [0, 1, 2, 7, n / 2, n, n + 1, 0xffffffffffffffff]
+        for k in limits {
+            assert(heap.top_k(input, k) == list.slice(sorted, 0, order.min(n, k)))
+        }
+        list.push(mut input, (n * 37 + n * n) % 19)
+    }
+    Ok(())
+}
+
+@test
+fn mixed_operations_match_sorted_list() -> Result[(), String] {
+    let mut h: heap.Heap[u64] = heap.new()
+    let mut values: List[u64] = []
+    let mut seed = 23u64
+    for _ in 0u64 .. 512 {
+        seed = (seed * 48271) % 2147483647
+        let value = seed % 31
+        let op = seed % 5
+        let mut old: Option[u64] = None
+        if op >= 2 && list.len(values) > 0 {
+            old = Some(std.list.remove(mut values, 0))
+        }
+        if op < 2 {
+            heap.push(mut h, value)
+        } else if op == 2 {
+            assert(heap.replace(mut h, value) == old)
+        } else {
+            assert(heap.pop(mut h) == old)
+        }
+        if op <= 2 {
+            list.push(mut values, value)
+            list.sort_ordered(mut values)
+        }
+        assert(heap.len(h) == list.len(values))
+        assert(option.copied(heap.peek(h)) == option.copied(list.get(values, 0)))
+    }
+    Ok(())
+}

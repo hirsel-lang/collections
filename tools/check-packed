@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+
+packed=$(hirsel pack "$root" --output "$scratch/collections.hpkg")
+read -r _ _ digest <<< "$packed"
+if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    printf '%s\n' "$packed" >&2
+    exit 1
+fi
+sed "s/@COLLECTIONS_ROOT@/$digest/" "$root/examples/consumer/hirsel.hcfg.in" > "$scratch/hirsel.hcfg"
+cp "$root/examples/consumer/main.hirsel" "$scratch/"
+hirsel lock "$scratch"
+hirsel run "$scratch" --locked --set build.root_limit=268435456
+hirsel audit "$scratch" --json > "$scratch/audit.json"
+# The existing LRU callback carries a function. No export reaches authority.
+jq -e --arg digest "$digest" '
+    .result.packages | length == 1 and
+    .[0].id == "hirsel.ai/collections@1" and .[0].root == $digest and
+    (.[0].bindings | map(.authority) == [[]]) and
+    (.[0].card | .verdict == "conditional" and
+        .carried == {"lru/with_get_mut": {"returns": [], "takes": ["function"]}} and
+        (.reached | has("heap/from_list") and has("radix/prefix_scan") and has("dlist/remove")) and
+        all(.reached[]; .kinds == [] and .unresolved == null and
+            .operations == [] and .contained == [] and .provided == []))
+' "$scratch/audit.json"

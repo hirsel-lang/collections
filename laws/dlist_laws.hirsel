@@ -1,0 +1,99 @@
+@test
+fn invalid_and_recycled_handles_are_harmless() -> Result[(), String] {
+    let mut xs: dlist.DList[String] = dlist.new()
+    assert(dlist.pop_front(mut xs) == None)
+    assert(dlist.pop_back(mut xs) == None)
+    let stale = dlist.push_back(mut xs, string.from("first"))
+    assert(dlist.remove(mut xs, stale) == Some("first"))
+    assert(!dlist.contains(xs, stale))
+    let live = dlist.push_front(mut xs, string.from("second"))
+    assert(stale != live)
+    let mut other: dlist.DList[u64] = dlist.new()
+    let _ = dlist.push_back(mut other, 1u64)
+    let outside = dlist.push_back(mut other, 2u64)
+    let bad: List[dlist.Handle] = [stale, outside]
+    for h in bad {
+        assert(!dlist.contains(xs, h))
+        assert(option.is_none(dlist.get(xs, h)))
+        assert(dlist.prev(xs, h) == None && dlist.next(xs, h) == None)
+        assert(!dlist.move_to_front(mut xs, h))
+        assert(!dlist.move_to_back(mut xs, h))
+        assert(dlist.insert_before(mut xs, h, string.from("left")) == Error("left"))
+        assert(dlist.insert_after(mut xs, h, string.from("right")) == Error("right"))
+        assert(dlist.remove(mut xs, h) == None)
+    }
+    assert(dlist.len(xs) == 1)
+    assert(dlist.front(xs) == Some(live) && dlist.back(xs) == Some(live))
+    assert(dlist.move_to_front(mut xs, live))
+    assert(dlist.move_to_back(mut xs, live))
+    assert(dlist.pop_back(mut xs) == Some("second"))
+    assert(!dlist.contains(xs, live))
+    Ok(())
+}
+
+fn check_order(xs: dlist.DList[u64], model: List[(dlist.Handle, u64)]) {
+    let n = list.len(model)
+    assert(dlist.len(xs) == n && dlist.is_empty(xs) == (n == 0))
+    let mut forward = dlist.front(xs)
+    let mut backward = dlist.back(xs)
+    for i in 0 .. n {
+        let (h, v) = model[i]
+        let last = model[n - 1 - i].0
+        assert(forward == Some(h) && backward == Some(last))
+        assert(option.copied(dlist.get(xs, h)) == Some(v))
+        forward = dlist.next(xs, h)
+        backward = dlist.prev(xs, last)
+    }
+    assert(forward == None && backward == None)
+}
+
+@test
+fn stable_handles_match_a_vector_in_both_directions() -> Result[(), String] {
+    let mut xs: dlist.DList[u64] = dlist.new()
+    let mut model: List[(dlist.Handle, u64)] = []
+    let mut seed = 197u64
+    for v in 0u64 .. 800 {
+        seed = (seed * 48271) % 2147483647
+        let n = list.len(model)
+        let op = seed % 10
+        if n == 0 || op == 0 {
+            let h = dlist.push_front(mut xs, v)
+            std.list.insert(mut model, 0, (h, v))
+        } else if op == 1 {
+            let h = dlist.push_back(mut xs, v)
+            list.push(mut model, (h, v))
+        } else {
+            let i = (seed / 10) % n
+            let h = model[i].0
+            if op == 2 {
+                let added = result.unwrap(dlist.insert_before(mut xs, h, v))
+                std.list.insert(mut model, i, (added, v))
+            } else if op == 3 {
+                let added = result.unwrap(dlist.insert_after(mut xs, h, v))
+                std.list.insert(mut model, i + 1, (added, v))
+            } else if op == 4 {
+                assert(dlist.move_to_front(mut xs, h))
+                let row = std.list.remove(mut model, i)
+                std.list.insert(mut model, 0, row)
+            } else if op == 5 {
+                assert(dlist.move_to_back(mut xs, h))
+                let row = std.list.remove(mut model, i)
+                list.push(mut model, row)
+            } else if op == 6 {
+                let (old, value) = std.list.remove(mut model, 0)
+                assert(dlist.pop_front(mut xs) == Some(value))
+                assert(!dlist.contains(xs, old))
+            } else if op == 7 {
+                let (old, value) = option.unwrap(list.pop(mut model))
+                assert(dlist.pop_back(mut xs) == Some(value))
+                assert(!dlist.contains(xs, old))
+            } else {
+                let (_, value) = std.list.remove(mut model, i)
+                assert(dlist.remove(mut xs, h) == Some(value))
+                assert(!dlist.contains(xs, h))
+            }
+        }
+        check_order(xs, model)
+    }
+    Ok(())
+}
