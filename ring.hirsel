@@ -1,0 +1,216 @@
+//! Fixed-capacity bounded ring buffer / circular deque.
+//!
+//! Supports exact capacity (not restricted to powers of two) with O(1) non-allocating
+//! double-ended pushes, pops, overwrites, peeking, and logical indexing.
+//! Handles zero-capacity rings and wrap-around without division or integer overflow.
+//! Inspired by Rust `VecDeque`, `NULLx76/ringbuffer`, and Hirsel `core/deque`.
+pub opaque type Ring[T]: shareable + send {
+    slots: List[Option[T]],
+    head: u64,
+    count: u64,
+}
+
+/// An empty ring buffer with exact fixed capacity `cap`.
+///
+/// Pre-allocates `cap` empty slots upfront so subsequent pushes, pops, and overwrites
+/// never allocate. `cap == 0` is valid and allocates nothing.
+pub fn with_capacity[T](cap: u64) -> Ring[T] {
+    let mut slots: List[Option[T]] = list.with_capacity(cap)
+    let mut i: u64 = 0
+    while i < cap {
+        list.push(mut slots, None)
+        i += 1
+    }
+    Ring(slots: take slots, head: 0, count: 0)
+}
+
+/// Logical slot `i` past `head` in a ring of `cap` slots (`head < cap`, `i <= cap`).
+/// Uses one comparison and wrapping add/sub — no division and no u64 overflow.
+fn ring_slot(head: u64, i: u64, cap: u64) -> u64 noalloc {
+    let room = int.wrapping_sub(cap, head)
+    if i < room {
+        int.wrapping_add(head, i)
+    } else {
+        int.wrapping_sub(i, room)
+    }
+}
+
+/// Number of elements currently stored.
+pub fn len[T](r: Ring[T]) -> u64 noalloc {
+    r.count
+}
+
+/// Maximum number of elements this ring can hold.
+pub fn capacity[T](r: Ring[T]) -> u64 noalloc {
+    list.len(r.slots)
+}
+
+/// Whether the ring contains zero elements.
+pub fn is_empty[T](r: Ring[T]) -> bool noalloc {
+    r.count == 0
+}
+
+/// Whether the ring has reached its fixed capacity (`len == capacity`).
+/// A zero-capacity ring is simultaneously empty and full.
+pub fn is_full[T](r: Ring[T]) -> bool noalloc {
+    r.count == list.len(r.slots)
+}
+
+/// Appends `x` at the back if space remains, or returns `Error(x)` unchanged when full.
+pub fn push_back[T](mut r: Ring[T], take x: T) -> Result[(), T] {
+    let cap = list.len(r.slots)
+    if r.count == cap {
+        return Error(take x)
+    }
+    let idx = ring_slot(r.head, r.count, cap)
+    let _ = replace(mut r.slots[idx], Some(take x))
+    r.count = int.wrapping_add(r.count, 1)
+    Ok(())
+}
+
+/// Prepends `x` at the front if space remains, or returns `Error(x)` unchanged when full.
+pub fn push_front[T](mut r: Ring[T], take x: T) -> Result[(), T] {
+    let cap = list.len(r.slots)
+    if r.count == cap {
+        return Error(take x)
+    }
+    let new_head = ring_slot(r.head, int.wrapping_sub(cap, 1), cap)
+    let _ = replace(mut r.slots[new_head], Some(take x))
+    r.head = new_head
+    r.count = int.wrapping_add(r.count, 1)
+    Ok(())
+}
+
+/// Appends `x` at the back, evicting and returning the oldest front element if full.
+///
+/// For a zero-capacity ring, immediately returns `Some(x)`.
+pub fn push_overwrite[T](mut r: Ring[T], take x: T) -> Option[T] {
+    let cap = list.len(r.slots)
+    if cap == 0 {
+        return Some(take x)
+    }
+    if r.count == cap {
+        let head = r.head
+        r.head = ring_slot(head, 1, cap)
+        return replace(mut r.slots[head], Some(take x))
+    }
+    let idx = ring_slot(r.head, r.count, cap)
+    let _ = replace(mut r.slots[idx], Some(take x))
+    r.count = int.wrapping_add(r.count, 1)
+    None
+}
+
+/// Prepends `x` at the front, evicting and returning the back element if full.
+///
+/// For a zero-capacity ring, immediately returns `Some(x)`.
+pub fn push_front_overwrite[T](mut r: Ring[T], take x: T) -> Option[T] {
+    let cap = list.len(r.slots)
+    if cap == 0 {
+        return Some(take x)
+    }
+    if r.count == cap {
+        let new_head = ring_slot(r.head, int.wrapping_sub(cap, 1), cap)
+        r.head = new_head
+        return replace(mut r.slots[new_head], Some(take x))
+    }
+    let new_head = ring_slot(r.head, int.wrapping_sub(cap, 1), cap)
+    let _ = replace(mut r.slots[new_head], Some(take x))
+    r.head = new_head
+    r.count = int.wrapping_add(r.count, 1)
+    None
+}
+
+/// Removes and returns the front element, or `None` if empty.
+pub fn pop_front[T](mut r: Ring[T]) -> Option[T] {
+    if r.count == 0 {
+        return None
+    }
+    let cap = list.len(r.slots)
+    let head = r.head
+    r.head = ring_slot(head, 1, cap)
+    r.count = int.wrapping_sub(r.count, 1)
+    replace(mut r.slots[head], None)
+}
+
+/// Removes and returns the back element, or `None` if empty.
+pub fn pop_back[T](mut r: Ring[T]) -> Option[T] {
+    if r.count == 0 {
+        return None
+    }
+    let cap = list.len(r.slots)
+    let last = int.wrapping_sub(r.count, 1)
+    let idx = ring_slot(r.head, last, cap)
+    r.count = last
+    replace(mut r.slots[idx], None)
+}
+
+/// Zero-copy view of the element at logical index `index` (`0` = front), or `None` if out of bounds.
+pub fn get[T](r: Ring[T], index: u64) -> Option[View[T]] in r noalloc {
+    if index >= r.count {
+        return None
+    }
+    let idx = ring_slot(r.head, index, list.len(r.slots))
+    match r.slots[idx] {
+        Some(v) => Some(v),
+        None => None,
+    }
+}
+
+/// Zero-copy view of the front element, or `None` if empty.
+pub fn peek_front[T](r: Ring[T]) -> Option[View[T]] in r noalloc {
+    get(r, 0)
+}
+
+/// Zero-copy view of the back element, or `None` if empty.
+pub fn peek_back[T](r: Ring[T]) -> Option[View[T]] in r noalloc {
+    if r.count == 0 {
+        return None
+    }
+    get(r, int.wrapping_sub(r.count, 1))
+}
+
+/// Drops all elements in front-to-back order while preserving the fixed capacity.
+pub fn clear[T](mut r: Ring[T]) {
+    let cap = list.len(r.slots)
+    let mut i: u64 = 0
+    while i < r.count {
+        let idx = ring_slot(r.head, i, cap)
+        let _ = replace(mut r.slots[idx], None)
+        i += 1
+    }
+    r.head = 0
+    r.count = 0
+}
+
+/// Materializes all elements as a `List[T]` in front-to-back logical order (cloning each element).
+pub fn to_list[T: shareable](r: Ring[T]) -> List[T] {
+    let cap = list.len(r.slots)
+    let mut out: List[T] = list.with_capacity(r.count)
+    let mut i: u64 = 0
+    while i < r.count {
+        let idx = ring_slot(r.head, i, cap)
+        if let Some(v) = r.slots[idx] {
+            let item: T = clone(v)
+            list.push(mut out, take item)
+        }
+        i += 1
+    }
+    take out
+}
+
+/// Moves all elements out into a `List[T]` in front-to-back order, leaving `r` empty with capacity preserved.
+pub fn drain_to_list[T](mut r: Ring[T]) -> List[T] {
+    let cap = list.len(r.slots)
+    let mut out: List[T] = list.with_capacity(r.count)
+    let mut i: u64 = 0
+    while i < r.count {
+        let idx = ring_slot(r.head, i, cap)
+        if let Some(take v) = replace(mut r.slots[idx], None) {
+            list.push(mut out, take v)
+        }
+        i += 1
+    }
+    r.head = 0
+    r.count = 0
+    take out
+}

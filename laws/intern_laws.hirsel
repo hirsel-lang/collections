@@ -1,0 +1,251 @@
+fn lcg(seed: u64) -> u64 {
+    int.wrapping_add(int.wrapping_mul(seed, 6364136223846793005u64), 1442695040888963407u64)
+}
+
+fn check_opt_u64(got: Option[u64], want: Option[u64], msg: String) -> Result[(), String] {
+    match got {
+        Some(a) => match want {
+            Some(b) if a == b => Ok(()),
+            _ => Error(string.from(msg)),
+        },
+        None => match want {
+            None => Ok(()),
+            Some(_) => Error(string.from(msg)),
+        },
+    }
+}
+
+fn check_opt_str(
+    got: Option[View[String]],
+    want: Option[String],
+    msg: String,
+) -> Result[(), String] {
+    match got {
+        Some(a) => match want {
+            Some(b) if a == b => Ok(()),
+            _ => Error(string.from(msg)),
+        },
+        None => match want {
+            None => Ok(()),
+            Some(_) => Error(string.from(msg)),
+        },
+    }
+}
+
+@test
+pub fn empty_interner_invariants() -> Result[(), String] {
+    let pool = intern.new()
+    if intern.len(pool) != 0 || !intern.is_empty(pool) {
+        return Error("new interner should be empty")
+    }
+    if intern.contains(pool, "") || intern.contains(pool, "foo") {
+        return Error("empty interner should contain no strings")
+    }
+    if intern.contains_id(pool, 0) || intern.contains_id(pool, 18446744073709551615) {
+        return Error("empty interner should contain no IDs")
+    }
+    check_opt_u64(intern.lookup(pool, "foo"), None, "lookup on empty")?
+    check_opt_str(intern.resolve(pool, 0), None, "resolve(0) on empty")?
+    check_opt_str(intern.resolve(pool, 18446744073709551615), None, "resolve(max) on empty")?
+    if list.len(intern.values(pool)) != 0 {
+        return Error("values on empty interner should be empty")
+    }
+    let cap0 = intern.with_capacity(0)
+    if intern.len(cap0) != 0 || !intern.is_empty(cap0) {
+        return Error("with_capacity(0) should be empty")
+    }
+    Ok(())
+}
+
+// Ported from Kixiron/lasso interface tests: deterministic IDs, lookup, resolve, contains,
+// and deduplication across interned and newly interned strings.
+@test
+pub fn lasso_interface_roundtrip_and_dedup() -> Result[(), String] {
+    let initial: List[String] = ["foo", "bar", "baz", "biz", "buzz", "bing"]
+    let added: List[String] = ["rodeo", "default", "string", "static", "unwrap", "array"]
+
+    let mut pool = intern.with_capacity(12)
+    for i in 0u64 .. list.len(initial) {
+        let id = intern.intern(mut pool, initial[i])
+        if id != i {
+            return Error("expected deterministic sequential ID")
+        }
+    }
+    if intern.len(pool) != 6 || intern.is_empty(pool) {
+        return Error("unexpected len after initial inserts")
+    }
+    for i in 0u64 .. list.len(initial) {
+        if !intern.contains(pool, initial[i]) || !intern.contains_id(pool, i) {
+            return Error("initial string missing")
+        }
+        check_opt_u64(intern.lookup(pool, initial[i]), Some(i), "initial lookup")?
+        check_opt_str(intern.resolve(pool, i), Some(string.from(initial[i])), "initial resolve")?
+        // Re-interning must be idempotent.
+        if intern.intern(mut pool, initial[i]) != i {
+            return Error("re-intern changed ID")
+        }
+    }
+    if intern.len(pool) != 6 {
+        return Error("re-interning grew length")
+    }
+
+    for i in 0u64 .. list.len(added) {
+        if intern.contains(pool, added[i]) {
+            return Error("uninterned string falsely present")
+        }
+        let want_id = 6 + i
+        let id = intern.intern_owned(mut pool, string.from(added[i]))
+        if id != want_id {
+            return Error("intern_owned ID mismatch")
+        }
+        if intern.intern(mut pool, added[i]) != want_id {
+            return Error("re-intern after intern_owned mismatch")
+        }
+        check_opt_str(intern.resolve(pool, want_id), Some(string.from(added[i])), "resolve added")?
+    }
+
+    if intern.len(pool) != 12 {
+        return Error("expected 12 total strings")
+    }
+    check_opt_str(intern.resolve(pool, 12), None, "resolve(len) must be None")?
+    if intern.contains_id(pool, 12) {
+        return Error("contains_id(len) must be false")
+    }
+
+    let vals = intern.values(pool)
+    if list.len(vals) != 12 {
+        return Error("values length mismatch")
+    }
+    for i in 0u64 .. 6 {
+        if vals[i] != initial[i] {
+            return Error("values order mismatch in initial range")
+        }
+    }
+    for i in 0u64 .. 6 {
+        if vals[6 + i] != added[i] {
+            return Error("values order mismatch in added range")
+        }
+    }
+    Ok(())
+}
+
+@test
+pub fn edge_strings_utf8_empty_and_clear() -> Result[(), String] {
+    let mut pool = intern.new()
+    let id_empty = intern.intern(mut pool, "")
+    let id_a = intern.intern(mut pool, "a")
+    let id_aa = intern.intern(mut pool, "aa")
+    let id_utf8 = intern.intern(mut pool, "héllo-日本語")
+    let id_space = intern.intern(mut pool, " ")
+
+    if id_empty != 0 || id_a != 1 || id_aa != 2 || id_utf8 != 3 || id_space != 4 {
+        return Error("edge string IDs out of order")
+    }
+    if intern.intern(mut pool, "") != 0 || intern.intern(mut pool, "héllo-日本語") != 3 {
+        return Error("edge string dedup failed")
+    }
+    check_opt_str(intern.resolve(pool, 0), Some(""), "resolve empty string")?
+    check_opt_str(intern.resolve(pool, 3), Some("héllo-日本語"), "resolve utf8")?
+
+    intern.clear(mut pool)
+    if !intern.is_empty(pool) || intern.len(pool) != 0 {
+        return Error("clear did not reset len")
+    }
+    if intern.contains(pool, "") || intern.contains(pool, "a") {
+        return Error("clear left stale keys")
+    }
+    check_opt_str(intern.resolve(pool, 0), None, "resolve after clear")?
+
+    // After clear, IDs restart cleanly from 0.
+    let fresh = intern.intern(mut pool, "fresh")
+    if fresh != 0 {
+        return Error("first ID after clear should be 0")
+    }
+    check_opt_str(intern.resolve(pool, 0), Some("fresh"), "resolve after clear+insert")?
+    Ok(())
+}
+
+fn model_lookup(model: List[String], s: String) -> Option[u64] {
+    let mut i: u64 = 0
+    while i < list.len(model) {
+        if model[i] == s {
+            return Some(i)
+        }
+        i += 1
+    }
+    None
+}
+
+fn model_intern(mut model: List[String], s: String) -> u64 {
+    if let Some(i) = model_lookup(model, s) {
+        return i
+    }
+    let id = list.len(model)
+    list.push(mut model, string.from(s))
+    id
+}
+
+fn make_token(k: u64) -> String {
+    let mut out = string.new()
+    if k == 0 {
+        return out
+    }
+    string.push(mut out, "sym_")
+    std.string.push_uint(mut out, k, 16, 1, '0')
+    out
+}
+
+@test
+pub fn differential_model_check_interner() -> Result[(), String] {
+    let mut actual = intern.new()
+    let mut model: List[String] = list.new()
+    let mut seed = 0x517cc1b727220a95u64
+
+    for _ in 0u64 .. 512 {
+        seed = lcg(seed)
+        let op = seed % 20
+        if op == 0 {
+            intern.clear(mut actual)
+            list.clear(mut model)
+        } else {
+            let key_num = (seed / 20) % 40
+            let token = make_token(key_num)
+            if op <= 8 {
+                let got_id = intern.intern(mut actual, token)
+                let want_id = model_intern(mut model, token)
+                if got_id != want_id {
+                    return Error("intern ID diverged from model")
+                }
+            } else if op <= 14 {
+                let got_id = intern.intern_owned(mut actual, string.from(token))
+                let want_id = model_intern(mut model, token)
+                if got_id != want_id {
+                    return Error("intern_owned ID diverged from model")
+                }
+            } else {
+                let want = model_lookup(model, token)
+                check_opt_u64(intern.lookup(actual, token), want, "lookup diverged")?
+                if intern.contains(actual, token) != option.is_some(want) {
+                    return Error("contains diverged from model")
+                }
+            }
+        }
+        let n = list.len(model)
+        if intern.len(actual) != n || intern.is_empty(actual) != (n == 0) {
+            return Error("len/is_empty diverged from model")
+        }
+        let vals = intern.values(actual)
+        if list.len(vals) != n {
+            return Error("values len diverged")
+        }
+        for i in 0u64 .. n {
+            if vals[i] != model[i] {
+                return Error("values element diverged")
+            }
+            check_opt_str(intern.resolve(actual, i), Some(string.from(model[i])), "resolve")?
+            check_opt_u64(intern.lookup(actual, model[i]), Some(i), "bijection lookup")?
+        }
+        check_opt_str(intern.resolve(actual, n), None, "resolve oob")?
+    }
+    Ok(())
+}

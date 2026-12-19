@@ -1,0 +1,272 @@
+fn lcg(seed: u64) -> u64 {
+    int.wrapping_add(int.wrapping_mul(seed, 6364136223846793005u64), 1442695040888963407u64)
+}
+
+fn check_opt_u64(got: Option[u64], want: Option[u64], msg: String) -> Result[(), String] {
+    match got {
+        Some(a) => match want {
+            Some(b) if a == b => Ok(()),
+            _ => Error(string.from(msg)),
+        },
+        None => match want {
+            None => Ok(()),
+            Some(_) => Error(string.from(msg)),
+        },
+    }
+}
+
+fn check_view_u64(got: Option[View[u64]], want: Option[u64], msg: String) -> Result[(), String] {
+    check_opt_u64(option.copied(got), want, msg)
+}
+
+@test
+pub fn zero_capacity_ring_is_safe() -> Result[(), String] {
+    let mut r: ring.Ring[u64] = ring.with_capacity(0)
+    if ring.capacity(r) != 0 || ring.len(r) != 0 || !ring.is_empty(r) || !ring.is_full(r) {
+        return Error("zero-capacity ring invariants failed")
+    }
+    match ring.push_back(mut r, 10) {
+        Error(10) => (),
+        _ => return Error("push_back on cap 0 must return Error(x)"),
+    }
+    match ring.push_front(mut r, 20) {
+        Error(20) => (),
+        _ => return Error("push_front on cap 0 must return Error(x)"),
+    }
+    check_opt_u64(ring.push_overwrite(mut r, 30), Some(30), "push_overwrite cap 0")?
+    check_opt_u64(ring.push_front_overwrite(mut r, 40), Some(40), "push_front_overwrite cap 0")?
+    check_opt_u64(ring.pop_front(mut r), None, "pop_front cap 0")?
+    check_opt_u64(ring.pop_back(mut r), None, "pop_back cap 0")?
+    check_view_u64(ring.peek_front(r), None, "peek_front cap 0")?
+    check_view_u64(ring.peek_back(r), None, "peek_back cap 0")?
+    check_view_u64(ring.get(r, 0), None, "get(0) cap 0")?
+    ring.clear(mut r)
+    if list.len(ring.to_list(r)) != 0 || list.len(ring.drain_to_list(mut r)) != 0 {
+        return Error("to_list/drain_to_list on cap 0 must be empty")
+    }
+    Ok(())
+}
+
+@test
+pub fn single_slot_and_non_power_of_two_wrap_around() -> Result[(), String] {
+    // Capacity 1 edge case.
+    let mut one: ring.Ring[u64] = ring.with_capacity(1)
+    if ring.is_full(one) || !ring.is_empty(one) {
+        return Error("cap 1 initial flags wrong")
+    }
+    match ring.push_back(mut one, 1) {
+        Ok(()) => (),
+        Error(_) => return Error("cap 1 push_back failed"),
+    }
+    if !ring.is_full(one) || ring.len(one) != 1 {
+        return Error("cap 1 full flags wrong")
+    }
+    match ring.push_back(mut one, 2) {
+        Error(2) => (),
+        _ => return Error("cap 1 push_back while full must fail"),
+    }
+    check_opt_u64(ring.push_overwrite(mut one, 2), Some(1), "cap 1 overwrite")?
+    check_view_u64(ring.peek_front(one), Some(2), "cap 1 peek_front")?
+    check_view_u64(ring.peek_back(one), Some(2), "cap 1 peek_back")?
+    check_opt_u64(ring.push_front_overwrite(mut one, 3), Some(2), "cap 1 front overwrite")?
+    check_opt_u64(ring.pop_back(mut one), Some(3), "cap 1 pop_back")?
+    check_opt_u64(ring.pop_front(mut one), None, "cap 1 empty pop")?
+
+    // Non-power-of-two capacity 7 (ported from NULLx76/ringbuffer).
+    let mut r: ring.Ring[u64] = ring.with_capacity(7)
+    for i in 1u64 .. 8 {
+        match ring.push_back(mut r, i) {
+            Ok(()) => (),
+            Error(_) => return Error("cap 7 push_back failed"),
+        }
+    }
+    if !ring.is_full(r) || ring.len(r) != 7 {
+        return Error("cap 7 should be full")
+    }
+    // Overwrite 20 times across multiple wrap-around cycles.
+    for i in 8u64 .. 28 {
+        let evicted = ring.push_overwrite(mut r, i)
+        check_opt_u64(evicted, Some(i - 7), "cap 7 wrap eviction")?
+    }
+    let items = ring.to_list(r)
+    if list.len(items) != 7 {
+        return Error("cap 7 to_list len mismatch")
+    }
+    for i in 0u64 .. 7 {
+        if items[i] != 21 + i {
+            return Error("cap 7 to_list order mismatch")
+        }
+        check_view_u64(ring.get(r, i), Some(21 + i), "cap 7 get")?
+    }
+    check_view_u64(ring.get(r, 7), None, "cap 7 get oob")?
+    check_view_u64(ring.get(r, 18446744073709551615), None, "cap 7 get max")?
+    Ok(())
+}
+
+@test
+pub fn owned_strings_overwrite_clear_and_drain() -> Result[(), String] {
+    let mut r: ring.Ring[String] = ring.with_capacity(3)
+    let _ = ring.push_overwrite(mut r, "alpha")
+    let _ = ring.push_overwrite(mut r, "beta")
+    let _ = ring.push_overwrite(mut r, "gamma")
+    match ring.push_overwrite(mut r, "delta") {
+        Some(evicted) if evicted == "alpha" => (),
+        _ => return Error("expected alpha to be evicted"),
+    }
+    match ring.push_front_overwrite(mut r, "zero") {
+        Some(evicted) if evicted == "delta" => (),
+        _ => return Error("expected delta to be evicted by push_front_overwrite"),
+    }
+    let drained = ring.drain_to_list(mut r)
+    if !ring.is_empty(r) || ring.capacity(r) != 3 {
+        return Error("drain_to_list must empty ring and keep capacity")
+    }
+    if list.len(drained) != 3
+        || drained[0] != "zero"
+        || drained[1] != "beta"
+        || drained[2] != "gamma" {
+        return Error("drained order wrong")
+    }
+    match ring.push_front(mut r, "reused") {
+        Ok(()) => (),
+        Error(_) => return Error("reuse after drain failed"),
+    }
+    ring.clear(mut r)
+    if !ring.is_empty(r) || ring.capacity(r) != 3 {
+        return Error("clear must preserve capacity")
+    }
+    Ok(())
+}
+
+fn agrees_with_model(r: ring.Ring[u64], cap: u64, model: List[u64]) -> Result[(), String] {
+    let n = list.len(model)
+    if ring.len(r) != n || ring.capacity(r) != cap {
+        return Error("len/capacity mismatch")
+    }
+    if ring.is_empty(r) != (n == 0) || ring.is_full(r) != (n == cap) {
+        return Error("is_empty/is_full mismatch")
+    }
+    if n == 0 {
+        check_view_u64(ring.peek_front(r), None, "peek_front empty")?
+        check_view_u64(ring.peek_back(r), None, "peek_back empty")?
+    } else {
+        check_view_u64(ring.peek_front(r), Some(model[0]), "peek_front")?
+        check_view_u64(ring.peek_back(r), Some(model[n - 1]), "peek_back")?
+    }
+    for i in 0u64 .. n {
+        check_view_u64(ring.get(r, i), Some(model[i]), "get(i)")?
+    }
+    check_view_u64(ring.get(r, n), None, "get(len)")?
+    check_view_u64(ring.get(r, n + 1), None, "get(len+1)")?
+    let snapshot = ring.to_list(r)
+    if list.len(snapshot) != n {
+        return Error("to_list len mismatch")
+    }
+    for i in 0u64 .. n {
+        if snapshot[i] != model[i] {
+            return Error("to_list content mismatch")
+        }
+    }
+    Ok(())
+}
+
+fn run_ring_model(cap: u64, init_seed: u64, steps: u64) -> Result[(), String] {
+    let mut r: ring.Ring[u64] = ring.with_capacity(cap)
+    let mut model: List[u64] = list.new()
+    let mut seed = init_seed
+    let mut next_val: u64 = 1
+
+    agrees_with_model(r, cap, model)?
+    for _ in 0u64 .. steps {
+        seed = lcg(seed)
+        let op = seed % 11
+        let val = next_val
+        next_val += 1
+        if op <= 1 {
+            // push_back
+            let res = ring.push_back(mut r, val)
+            if list.len(model) == cap {
+                match res {
+                    Error(v) if v == val => (),
+                    _ => return Error("push_back full diverged"),
+                }
+            } else {
+                match res {
+                    Ok(()) => list.push(mut model, val),
+                    Error(_) => return Error("push_back non-full failed"),
+                }
+            }
+        } else if op <= 3 {
+            // push_front
+            let res = ring.push_front(mut r, val)
+            if list.len(model) == cap {
+                match res {
+                    Error(v) if v == val => (),
+                    _ => return Error("push_front full diverged"),
+                }
+            } else {
+                match res {
+                    Ok(()) => std.list.insert(mut model, 0, val),
+                    Error(_) => return Error("push_front non-full failed"),
+                }
+            }
+        } else if op <= 5 {
+            // push_overwrite
+            let got = ring.push_overwrite(mut r, val)
+            let want = if cap == 0 {
+                Some(val)
+            } else if list.len(model) == cap {
+                let evicted = std.list.remove(mut model, 0)
+                list.push(mut model, val)
+                Some(evicted)
+            } else {
+                list.push(mut model, val)
+                None
+            }
+            check_opt_u64(got, want, "push_overwrite diverged")?
+        } else if op == 6 {
+            // push_front_overwrite
+            let got = ring.push_front_overwrite(mut r, val)
+            let want = if cap == 0 {
+                Some(val)
+            } else if list.len(model) == cap {
+                let evicted = option.unwrap(list.pop(mut model))
+                std.list.insert(mut model, 0, val)
+                Some(evicted)
+            } else {
+                std.list.insert(mut model, 0, val)
+                None
+            }
+            check_opt_u64(got, want, "push_front_overwrite diverged")?
+        } else if op <= 8 {
+            // pop_front
+            let got = ring.pop_front(mut r)
+            let want = if list.len(model) == 0 {
+                None
+            } else {
+                Some(std.list.remove(mut model, 0))
+            }
+            check_opt_u64(got, want, "pop_front diverged")?
+        } else if op == 9 {
+            // pop_back
+            let got = ring.pop_back(mut r)
+            let want = list.pop(mut model)
+            check_opt_u64(got, want, "pop_back diverged")?
+        } else {
+            // clear
+            ring.clear(mut r)
+            list.clear(mut model)
+        }
+        agrees_with_model(r, cap, model)?
+    }
+    Ok(())
+}
+
+@test
+pub fn differential_model_check_across_capacities() -> Result[(), String] {
+    let caps: List[u64] = [0, 1, 2, 3, 5, 7, 8, 16]
+    for i in 0u64 .. list.len(caps) {
+        run_ring_model(caps[i], 0x9e3779b97f4a7c15u64 ^ (i + 1), 300)?
+    }
+    Ok(())
+}

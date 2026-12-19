@@ -1,0 +1,331 @@
+//! Compact dense bitset backed by 64-bit (`u64`) words.
+//!
+//! Maintains the invariant that all unused tail bits at indices `>= len` in the final
+//! word are always zero, enabling fast word-level popcount, scans, and set algebra
+//! (`union`, `intersect`, `difference`, `symmetric_difference`, `is_subset`, `is_disjoint`)
+//! even across bitsets of differing bit lengths.
+//! Inspired by `petgraph/fixedbitset` and Hirsel `std.bitset`.
+pub opaque type BitSet: shareable + send {
+    words: List[u64],
+    bits: u64,
+}
+
+const WORD_BITS: u64 = 64
+
+const ALL_ONES: u64 = 0xffffffffffffffffu64
+
+fn words_for(n: u64) -> u64 noalloc {
+    let extra: u64 = if n % WORD_BITS == 0 {
+        0
+    } else {
+        1
+    }
+    n / WORD_BITS + extra
+}
+
+fn min_u64(a: u64, b: u64) -> u64 noalloc {
+    if a < b {
+        a
+    } else {
+        b
+    }
+}
+
+fn max_u64(a: u64, b: u64) -> u64 noalloc {
+    if a > b {
+        a
+    } else {
+        b
+    }
+}
+
+/// An empty bitset with `0` bits.
+pub fn new() -> BitSet noalloc {
+    BitSet(words: list.new(), bits: 0)
+}
+
+/// A dense bitset of `n` bits, all initially clear (`0`).
+pub fn with_bits(n: u64) -> BitSet {
+    let need = words_for(n)
+    let mut words: List[u64] = list.with_capacity(need)
+    list.fill(mut words, need, 0u64)
+    BitSet(words: take words, bits: n)
+}
+
+/// Number of addressable bit positions in `s`.
+pub fn len(s: BitSet) -> u64 noalloc {
+    s.bits
+}
+
+/// Resizes `s` to `n` bits. New bits are zero; shrinking clears masked tail bits so
+/// later growth never exposes stale bits.
+pub fn resize(mut s: BitSet, n: u64) {
+    let need = words_for(n)
+    let have = list.len(s.words)
+    if need > have {
+        list.reserve(mut s.words, need - have)
+        list.fill(mut s.words, need - have, 0u64)
+    } else if need < have {
+        list.truncate(mut s.words, need)
+    }
+    if n < s.bits && n % WORD_BITS != 0 {
+        let at = n / WORD_BITS
+        let keep = n % WORD_BITS
+        let mask = (1u64 << keep) - 1
+        s.words[at] = s.words[at] & mask
+    }
+    s.bits = n
+}
+
+/// Sets bit `i` to `1`. Fails with assert if `i >= len(s)`.
+pub fn set(mut s: BitSet, i: u64) noalloc {
+    assert(i < s.bits)
+    let bit = 1u64 << (i % WORD_BITS)
+    s.words[i / WORD_BITS] = s.words[i / WORD_BITS] | bit
+}
+
+/// Clears bit `i` to `0`. Fails with assert if `i >= len(s)`.
+pub fn clear_bit(mut s: BitSet, i: u64) noalloc {
+    assert(i < s.bits)
+    let bit = 1u64 << (i % WORD_BITS)
+    s.words[i / WORD_BITS] = s.words[i / WORD_BITS] & (bit ^ ALL_ONES)
+}
+
+/// Flips bit `i` (`0 -> 1`, `1 -> 0`). Fails with assert if `i >= len(s)`.
+pub fn toggle(mut s: BitSet, i: u64) noalloc {
+    assert(i < s.bits)
+    let bit = 1u64 << (i % WORD_BITS)
+    s.words[i / WORD_BITS] = s.words[i / WORD_BITS] ^ bit
+}
+
+/// Clears all bits to `0` while keeping `len(s)` and word storage unchanged.
+pub fn clear_all(mut s: BitSet) noalloc {
+    let n = list.len(s.words)
+    list.fill_slice(mut s.words, 0, n, 0u64)
+}
+
+/// Tests whether bit `i` is set. Safely returns `false` when `i >= len(s)`.
+pub fn test(s: BitSet, i: u64) -> bool noalloc {
+    if i >= s.bits {
+        return false
+    }
+    ((s.words[i / WORD_BITS] >> (i % WORD_BITS)) & 1u64) != 0
+}
+
+/// Total number of set bits (popcount).
+pub fn count_ones(s: BitSet) -> u64 noalloc {
+    let mut total: u64 = 0
+    let mut i: u64 = 0
+    let n = list.len(s.words)
+    while i < n {
+        let ones: u64 = int.widen(int.count_ones(s.words[i]))
+        total = int.wrapping_add(total, ones)
+        i += 1
+    }
+    total
+}
+
+/// Whether no bits are set (early-exits on the first non-zero word).
+pub fn is_empty(s: BitSet) -> bool noalloc {
+    let mut i: u64 = 0
+    let n = list.len(s.words)
+    while i < n {
+        if s.words[i] != 0 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+/// Returns the lowest set bit index, or `None` if empty.
+pub fn first_set(s: BitSet) -> Option[u64] noalloc {
+    next_set_from(s, 0)
+}
+
+/// Returns the lowest set bit index `>= from`, or `None` if none exist.
+/// Safely returns `None` when `from >= len(s)`.
+pub fn next_set_from(s: BitSet, from: u64) -> Option[u64] noalloc {
+    if from >= s.bits {
+        return None
+    }
+    let n = list.len(s.words)
+    let mut at = from / WORD_BITS
+    let shift = from % WORD_BITS
+    let mut word = s.words[at] & (ALL_ONES << shift)
+    while at < n {
+        if word != 0 {
+            let lane: u64 = int.widen(int.trailing_zeros(word))
+            let bit = at * WORD_BITS + lane
+            return if bit < s.bits {
+                Some(bit)
+            } else {
+                None
+            }
+        }
+        at += 1
+        if at < n {
+            word = s.words[at]
+        }
+    }
+    None
+}
+
+/// Returns a new bitset containing bits set in `a` OR `b` (`len = max(len(a), len(b))`).
+pub fn union(a: BitSet, b: BitSet) -> BitSet {
+    let out_bits = max_u64(a.bits, b.bits)
+    let wa = list.len(a.words)
+    let wb = list.len(b.words)
+    let common = min_u64(wa, wb)
+    let total = max_u64(wa, wb)
+    let mut out: List[u64] = list.with_capacity(total)
+    let mut i: u64 = 0
+    while i < common {
+        list.push(mut out, a.words[i] | b.words[i])
+        i += 1
+    }
+    while i < wa {
+        list.push(mut out, a.words[i])
+        i += 1
+    }
+    while i < wb {
+        list.push(mut out, b.words[i])
+        i += 1
+    }
+    BitSet(words: take out, bits: out_bits)
+}
+
+/// Returns a new bitset containing bits set in BOTH `a` AND `b` (`len = min(len(a), len(b))`).
+pub fn intersect(a: BitSet, b: BitSet) -> BitSet {
+    let out_bits = min_u64(a.bits, b.bits)
+    let total = words_for(out_bits)
+    let mut out: List[u64] = list.with_capacity(total)
+    let mut i: u64 = 0
+    while i < total {
+        list.push(mut out, a.words[i] & b.words[i])
+        i += 1
+    }
+    BitSet(words: take out, bits: out_bits)
+}
+
+/// Returns a new bitset containing bits set in `a` AND NOT in `b` (`len = len(a)`).
+pub fn difference(a: BitSet, b: BitSet) -> BitSet {
+    let wa = list.len(a.words)
+    let wb = list.len(b.words)
+    let common = min_u64(wa, wb)
+    let mut out: List[u64] = list.with_capacity(wa)
+    let mut i: u64 = 0
+    while i < common {
+        list.push(mut out, a.words[i] & (b.words[i] ^ ALL_ONES))
+        i += 1
+    }
+    while i < wa {
+        list.push(mut out, a.words[i])
+        i += 1
+    }
+    BitSet(words: take out, bits: a.bits)
+}
+
+/// Returns a new bitset containing bits set in `a` XOR `b` (`len = max(len(a), len(b))`).
+pub fn symmetric_difference(a: BitSet, b: BitSet) -> BitSet {
+    let out_bits = max_u64(a.bits, b.bits)
+    let wa = list.len(a.words)
+    let wb = list.len(b.words)
+    let common = min_u64(wa, wb)
+    let total = max_u64(wa, wb)
+    let mut out: List[u64] = list.with_capacity(total)
+    let mut i: u64 = 0
+    while i < common {
+        list.push(mut out, a.words[i] ^ b.words[i])
+        i += 1
+    }
+    while i < wa {
+        list.push(mut out, a.words[i])
+        i += 1
+    }
+    while i < wb {
+        list.push(mut out, b.words[i])
+        i += 1
+    }
+    BitSet(words: take out, bits: out_bits)
+}
+
+/// Whether every set bit in `a` is also set in `b` (supports differing lengths).
+pub fn is_subset(a: BitSet, b: BitSet) -> bool noalloc {
+    let wa = list.len(a.words)
+    let wb = list.len(b.words)
+    let common = min_u64(wa, wb)
+    let mut i: u64 = 0
+    while i < common {
+        if (a.words[i] & (b.words[i] ^ ALL_ONES)) != 0 {
+            return false
+        }
+        i += 1
+    }
+    while i < wa {
+        if a.words[i] != 0 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+/// Whether `a` and `b` share no set bits.
+pub fn is_disjoint(a: BitSet, b: BitSet) -> bool noalloc {
+    let common = min_u64(list.len(a.words), list.len(b.words))
+    let mut i: u64 = 0
+    while i < common {
+        if (a.words[i] & b.words[i]) != 0 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+/// Whether `a` and `b` have the exact same set of `1` bits (independent of bit length).
+pub fn same_bits(a: BitSet, b: BitSet) -> bool noalloc {
+    let wa = list.len(a.words)
+    let wb = list.len(b.words)
+    let common = min_u64(wa, wb)
+    let mut i: u64 = 0
+    while i < common {
+        if a.words[i] != b.words[i] {
+            return false
+        }
+        i += 1
+    }
+    while i < wa {
+        if a.words[i] != 0 {
+            return false
+        }
+        i += 1
+    }
+    while i < wb {
+        if b.words[i] != 0 {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+/// Returns all set bit indices in ascending order.
+pub fn to_indices(s: BitSet) -> List[u64] {
+    let total = count_ones(s)
+    let mut out: List[u64] = list.with_capacity(total)
+    let n = list.len(s.words)
+    let mut i: u64 = 0
+    while i < n {
+        let mut word = s.words[i]
+        let base = i * WORD_BITS
+        while word != 0 {
+            let lane: u64 = int.widen(int.trailing_zeros(word))
+            list.push(mut out, base + lane)
+            word = word & int.wrapping_sub(word, 1)
+        }
+        i += 1
+    }
+    take out
+}

@@ -1,0 +1,98 @@
+//! Dense string interner and symbol pool.
+//!
+//! Assigns deterministic dense `u64` IDs (`0 .. len`) in first-seen insertion order.
+//! Lookup by string and resolution by ID are both O(1) expected / worst-case.
+//! Inspired by `CAD97/lasso` (`Rodeo`) and Hirsel's compiler interners.
+pub opaque type Interner: shareable + send {
+    ids: Map[String, u64],
+    strings: List[String],
+}
+
+/// An empty string interner with no storage allocated.
+pub fn new() -> Interner noalloc {
+    Interner(ids: map.new(), strings: list.new())
+}
+
+/// An empty string interner with pre-allocated capacity for `n` distinct strings.
+pub fn with_capacity(n: u64) -> Interner {
+    let mut ids: Map[String, u64] = map.new()
+    if n > 0 {
+        map.reserve(mut ids, n)
+    }
+    let strings: List[String] = list.with_capacity(n)
+    Interner(ids: take ids, strings: take strings)
+}
+
+/// Interns `s` and returns its dense symbol ID (`0 .. len`).
+///
+/// If `s` was already interned, allocates nothing and returns its existing ID.
+/// Otherwise assigns the next sequential ID `len(pool)` and stores `s`.
+/// Reservations are performed before mutation so a `Capacity` refusal leaves `pool` unchanged.
+pub fn intern(mut pool: Interner, s: String) -> u64 {
+    if let Some(id) = map.get(pool.ids, s) {
+        return id
+    }
+    let id = list.len(pool.strings)
+    let key = string.from(s)
+    let val = string.from(s)
+    map.reserve(mut pool.ids, 1)
+    list.reserve(mut pool.strings, 1)
+    map.insert(mut pool.ids, take key, id)
+    list.push(mut pool.strings, take val)
+    id
+}
+
+/// Like `intern`, taking ownership of `s` to avoid one copy when `s` is newly inserted.
+pub fn intern_owned(mut pool: Interner, take s: String) -> u64 {
+    if let Some(id) = map.get(pool.ids, s) {
+        return id
+    }
+    let id = list.len(pool.strings)
+    let key = string.from(s)
+    map.reserve(mut pool.ids, 1)
+    list.reserve(mut pool.strings, 1)
+    map.insert(mut pool.ids, take key, id)
+    list.push(mut pool.strings, take s)
+    id
+}
+
+/// Returns the dense ID for `s`, or `None` if `s` has not been interned.
+pub fn lookup(pool: Interner, s: String) -> Option[u64] noalloc {
+    option.copied(map.get(pool.ids, s))
+}
+
+/// Resolves a dense ID back to a zero-copy view of its string, or `None` if `id >= len`.
+pub fn resolve(pool: Interner, id: u64) -> Option[View[String]] in pool noalloc {
+    list.get(pool.strings, id)
+}
+
+/// Number of distinct interned strings.
+pub fn len(pool: Interner) -> u64 noalloc {
+    list.len(pool.strings)
+}
+
+/// Whether the interner contains no strings.
+pub fn is_empty(pool: Interner) -> bool noalloc {
+    list.len(pool.strings) == 0
+}
+
+/// Whether `s` has been interned.
+pub fn contains(pool: Interner, s: String) -> bool noalloc {
+    std.map.contains(pool.ids, s)
+}
+
+/// Whether `id` is a valid symbol ID in `0 .. len`.
+pub fn contains_id(pool: Interner, id: u64) -> bool noalloc {
+    id < list.len(pool.strings)
+}
+
+/// A zero-copy view of all interned strings in deterministic ID order (`0 .. len`).
+pub fn values(pool: Interner) -> View[List[String]] in pool noalloc {
+    view pool.strings
+}
+
+/// Removes all interned strings, resetting the next assigned ID to `0`.
+pub fn clear(mut pool: Interner) {
+    std.map.clear(mut pool.ids)
+    list.clear(mut pool.strings)
+}

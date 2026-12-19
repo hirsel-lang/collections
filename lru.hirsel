@@ -1,0 +1,299 @@
+//! O(1) bounded Least-Recently-Used (LRU) cache.
+//!
+//! Uses an index-linked structure-of-arrays arena (`entries`, `prev`, `next`) paired with
+//! a `Map[K, u64]` key index: zero raw pointers, zero reference cycles, pure Hirsel value
+//! ownership, and bounded slot storage that never exceeds `cap`.
+//! Inspired by `jeromefroe/lru-rs` and `hashicorp/golang-lru`.
+const NONE: u64 = 18446744073709551615
+
+/// Outcome of `lru.put`.
+pub type PutResult[
+    K,
+    V,
+]: shareable + send =
+    Inserted
+    | Replaced(V)
+    | Evicted(key: K, value: V)
+    | Rejected(key: K, value: V)
+
+pub opaque type Lru[K: key + shareable, V]: shareable + send {
+    cap: u64,
+    index: Map[K, u64],
+    entries: List[Option[(K, V)]],
+    prev: List[u64],
+    next: List[u64],
+    free: u64,
+    head: u64,
+    tail: u64,
+    live: u64,
+}
+
+/// An empty bounded LRU cache holding at most `cap` entries.
+///
+/// `cap == 0` is valid: all `put` calls return `Rejected(key, value)` and no entries are stored.
+pub fn with_capacity[K: key + shareable, V](cap: u64) -> Lru[K, V] {
+    Lru(
+        cap,
+        index: map.new(),
+        entries: list.new(),
+        prev: list.new(),
+        next: list.new(),
+        free: NONE,
+        head: NONE,
+        tail: NONE,
+        live: 0,
+    )
+}
+
+/// Detaches a live slot from the doubly-linked recency list.
+fn detach[K: key + shareable, V](mut c: Lru[K, V], idx: u64) noalloc {
+    let p = c.prev[idx]
+    let n = c.next[idx]
+    if p == NONE {
+        c.head = n
+    } else {
+        c.next[p] = n
+    }
+    if n == NONE {
+        c.tail = p
+    } else {
+        c.prev[n] = p
+    }
+    c.prev[idx] = NONE
+    c.next[idx] = NONE
+}
+
+/// Attaches a detached slot at the MRU front (`head`).
+fn attach_front[K: key + shareable, V](mut c: Lru[K, V], idx: u64) noalloc {
+    let old_head = c.head
+    c.prev[idx] = NONE
+    c.next[idx] = old_head
+    if old_head == NONE {
+        c.tail = idx
+    } else {
+        c.prev[old_head] = idx
+    }
+    c.head = idx
+}
+
+/// Promotes a live slot to the MRU front in O(1) without moving keys or values.
+fn promote_slot[K: key + shareable, V](mut c: Lru[K, V], idx: u64) noalloc {
+    if idx != c.head {
+        detach(mut c, idx)
+        attach_front(mut c, idx)
+    }
+}
+
+/// Number of entries currently in the cache.
+pub fn len[K: key + shareable, V](c: Lru[K, V]) -> u64 noalloc {
+    c.live
+}
+
+/// Maximum number of entries this cache can hold.
+pub fn capacity[K: key + shareable, V](c: Lru[K, V]) -> u64 noalloc {
+    c.cap
+}
+
+/// Whether the cache is empty.
+pub fn is_empty[K: key + shareable, V](c: Lru[K, V]) -> bool noalloc {
+    c.live == 0
+}
+
+/// Whether the cache has reached its capacity (`len == capacity`).
+pub fn is_full[K: key + shareable, V](c: Lru[K, V]) -> bool noalloc {
+    c.live == c.cap
+}
+
+/// Whether `key` is present, without updating its recency.
+pub fn contains[K: key + shareable, V](c: Lru[K, V], key: K) -> bool noalloc {
+    std.map.contains(c.index, key)
+}
+
+/// Returns a zero-copy view of the value for `key` without updating recency.
+pub fn peek[K: key + shareable, V](c: Lru[K, V], key: K) -> Option[View[V]] in c noalloc {
+    let Some(idx) = map.get(c.index, key) else {
+        return None
+    }
+    match c.entries[idx] {
+        Some((_, v)) => Some(v),
+        None => None,
+    }
+}
+
+/// Promotes `key` to MRU in O(1) without allocating or cloning, returning whether it existed.
+pub fn touch[K: key + shareable, V](mut c: Lru[K, V], key: K) -> bool noalloc {
+    let Some(idx) = option.copied(map.get(c.index, key)) else {
+        return false
+    }
+    promote_slot(mut c, idx)
+    true
+}
+
+/// Looks up `key`, promotes it to MRU on hit, and returns a clone of its value.
+///
+/// For non-cloneable values or zero-copy access, call `touch` followed by `peek`, or `with_get_mut`.
+pub fn get[K: key + shareable, V: shareable](mut c: Lru[K, V], key: K) -> Option[V] {
+    let Some(idx) = option.copied(map.get(c.index, key)) else {
+        return None
+    }
+    promote_slot(mut c, idx)
+    match c.entries[idx] {
+        Some((_, v)) => {
+            let copied: V = clone(v)
+            Some(take copied)
+        },
+        None => None,
+    }
+}
+
+/// Looks up `key`, promotes it to MRU on hit, and lends a mutable reference to its value to `f`.
+pub fn with_get_mut[K: key + shareable, V, R](
+    mut c: Lru[K, V],
+    key: K,
+    f: scoped fn(mut V) -> R,
+) -> Option[R] {
+    let Some(idx) = option.copied(map.get(c.index, key)) else {
+        return None
+    }
+    promote_slot(mut c, idx)
+    let entry = replace(mut c.entries[idx], None)
+    let (k, v0) = match entry {
+        Some((take k, take v)) => (take k, take v),
+        None => fail("lru.with_get_mut: indexed slot was vacant"),
+    }
+    let mut v = take v0
+    let out = f(mut v)
+    let _ = replace(mut c.entries[idx], Some((take k, take v)))
+    Some(take out)
+}
+
+/// Inserts or updates `(key, value)` and promotes it to MRU.
+///
+/// - If `capacity == 0`, returns `Rejected(key, value)`.
+/// - If `key` already exists, updates its value in place, promotes it to MRU, and returns `Replaced(old_value)`.
+/// - If `key` is new and the cache is full, evicts the LRU entry, installs `(key, value)` at MRU,
+///   and returns `Evicted(key, value)`.
+/// - Otherwise inserts at MRU and returns `Inserted`.
+pub fn put[K: key + shareable, V](mut c: Lru[K, V], take key: K, take value: V) -> PutResult[K, V] {
+    if c.cap == 0 {
+        return Rejected(key: take key, value: take value)
+    }
+    if let Some(idx) = option.copied(map.get(c.index, key)) {
+        promote_slot(mut c, idx)
+        let prev_entry = replace(mut c.entries[idx], Some((take key, take value)))
+        match prev_entry {
+            Some((_, take old_val)) => return Replaced(take old_val),
+            None => fail("lru.put: indexed slot was vacant"),
+        }
+    }
+    // Prepare allocations before mutating so a Capacity refusal leaves the cache unchanged.
+    map.reserve(mut c.index, 1)
+    let map_key: K = clone(key)
+    if c.live == c.cap {
+        let victim = c.tail
+        detach(mut c, victim)
+        let old_entry = replace(mut c.entries[victim], None)
+        let (evicted_key, evicted_val) = match old_entry {
+            Some((take ek, take ev)) => (take ek, take ev),
+            None => fail("lru.put: tail slot was vacant"),
+        }
+        let _ = map.remove(mut c.index, evicted_key)
+        map.insert(mut c.index, take map_key, victim)
+        let _ = replace(mut c.entries[victim], Some((take key, take value)))
+        attach_front(mut c, victim)
+        return Evicted(key: take evicted_key, value: take evicted_val)
+    }
+    let slot = if c.free != NONE {
+        let s = c.free
+        c.free = c.next[s]
+        let _ = replace(mut c.entries[s], Some((take key, take value)))
+        s
+    } else {
+        list.reserve(mut c.entries, 1)
+        list.reserve(mut c.prev, 1)
+        list.reserve(mut c.next, 1)
+        let s = list.len(c.entries)
+        list.push(mut c.entries, Some((take key, take value)))
+        list.push(mut c.prev, NONE)
+        list.push(mut c.next, NONE)
+        s
+    }
+    map.insert(mut c.index, take map_key, slot)
+    attach_front(mut c, slot)
+    c.live = int.wrapping_add(c.live, 1)
+    Inserted
+}
+
+/// Removes `key` from the cache and returns its value, or `None` if absent.
+pub fn remove[K: key + shareable, V](mut c: Lru[K, V], key: K) -> Option[V] {
+    let Some(idx) = map.remove(mut c.index, key) else {
+        return None
+    }
+    detach(mut c, idx)
+    c.next[idx] = c.free
+    c.free = idx
+    c.live = int.wrapping_sub(c.live, 1)
+    match replace(mut c.entries[idx], None) {
+        Some((_, take v)) => Some(take v),
+        None => fail("lru.remove: indexed slot was vacant"),
+    }
+}
+
+/// Evicts and returns the least-recently-used `(key, value)` pair, or `None` if empty.
+pub fn pop_lru[K: key + shareable, V](mut c: Lru[K, V]) -> Option[(K, V)] {
+    if c.tail == NONE {
+        return None
+    }
+    let idx = c.tail
+    detach(mut c, idx)
+    c.next[idx] = c.free
+    c.free = idx
+    c.live = int.wrapping_sub(c.live, 1)
+    let entry = replace(mut c.entries[idx], None)
+    let (k, v) = match entry {
+        Some((take ek, take ev)) => (take ek, take ev),
+        None => fail("lru.pop_lru: tail slot was vacant"),
+    }
+    let _ = map.remove(mut c.index, k)
+    Some((take k, take v))
+}
+
+/// Removes all entries while preserving `capacity`.
+pub fn clear[K: key + shareable, V](mut c: Lru[K, V]) {
+    std.map.clear(mut c.index)
+    list.clear(mut c.entries)
+    list.clear(mut c.prev)
+    list.clear(mut c.next)
+    c.free = NONE
+    c.head = NONE
+    c.tail = NONE
+    c.live = 0
+}
+
+/// Returns all keys ordered from most-recently-used (front) to least-recently-used (back).
+pub fn keys_mru[K: key + shareable, V](c: Lru[K, V]) -> List[K] {
+    let mut out: List[K] = list.with_capacity(c.live)
+    let mut cur = c.head
+    while cur != NONE {
+        if let Some((k, _)) = c.entries[cur] {
+            let copied: K = clone(k)
+            list.push(mut out, take copied)
+        }
+        cur = c.next[cur]
+    }
+    take out
+}
+
+/// Returns all keys ordered from least-recently-used (back) to most-recently-used (front).
+pub fn keys_lru[K: key + shareable, V](c: Lru[K, V]) -> List[K] {
+    let mut out: List[K] = list.with_capacity(c.live)
+    let mut cur = c.tail
+    while cur != NONE {
+        if let Some((k, _)) = c.entries[cur] {
+            let copied: K = clone(k)
+            list.push(mut out, take copied)
+        }
+        cur = c.prev[cur]
+    }
+    take out
+}

@@ -1,0 +1,341 @@
+fn lcg(seed: u64) -> u64 {
+    int.wrapping_add(int.wrapping_mul(seed, 6364136223846793005u64), 1442695040888963407u64)
+}
+
+fn check_opt_u64(got: Option[u64], want: Option[u64], msg: String) -> Result[(), String] {
+    match got {
+        Some(a) => match want {
+            Some(b) if a == b => Ok(()),
+            _ => Error(string.from(msg)),
+        },
+        None => match want {
+            None => Ok(()),
+            Some(_) => Error(string.from(msg)),
+        },
+    }
+}
+
+fn check_list_u64(got: List[u64], want: List[u64], msg: String) -> Result[(), String] {
+    if list.len(got) != list.len(want) {
+        return Error(string.from(msg))
+    }
+    for i in 0u64 .. list.len(want) {
+        if got[i] != want[i] {
+            return Error(string.from(msg))
+        }
+    }
+    Ok(())
+}
+
+@test
+pub fn empty_and_word_boundary_bits() -> Result[(), String] {
+    let zero = bitset.new()
+    if bitset.len(zero) != 0 || !bitset.is_empty(zero) || bitset.count_ones(zero) != 0 {
+        return Error("new() invariants failed")
+    }
+    if bitset.test(zero, 0) || bitset.test(zero, 18446744073709551615) {
+        return Error("test on empty bitset must be false")
+    }
+    check_opt_u64(bitset.first_set(zero), None, "first_set empty")?
+    check_opt_u64(bitset.next_set_from(zero, 0), None, "next_set_from empty")?
+    check_list_u64(bitset.to_indices(zero), [], "to_indices empty")?
+
+    let mut b = bitset.with_bits(130)
+    bitset.set(mut b, 0)
+    bitset.set(mut b, 63)
+    bitset.set(mut b, 64)
+    bitset.set(mut b, 127)
+    bitset.set(mut b, 129)
+    if bitset.count_ones(b) != 5 || bitset.is_empty(b) {
+        return Error("count_ones/is_empty wrong")
+    }
+    check_list_u64(bitset.to_indices(b), [0, 63, 64, 127, 129], "boundary indices")?
+    check_opt_u64(bitset.first_set(b), Some(0), "first_set")?
+    check_opt_u64(bitset.next_set_from(b, 0), Some(0), "next from 0")?
+    check_opt_u64(bitset.next_set_from(b, 1), Some(63), "next from 1")?
+    check_opt_u64(bitset.next_set_from(b, 63), Some(63), "next from 63")?
+    check_opt_u64(bitset.next_set_from(b, 64), Some(64), "next from 64")?
+    check_opt_u64(bitset.next_set_from(b, 65), Some(127), "next from 65")?
+    check_opt_u64(bitset.next_set_from(b, 128), Some(129), "next from 128")?
+    check_opt_u64(bitset.next_set_from(b, 130), None, "next at len")?
+    check_opt_u64(bitset.next_set_from(b, 999), None, "next past len")?
+    if bitset.test(b, 130) || bitset.test(b, 1000) {
+        return Error("out of bounds test must return false")
+    }
+
+    // Toggle and clear_bit.
+    bitset.toggle(mut b, 63)
+    bitset.toggle(mut b, 65)
+    bitset.clear_bit(mut b, 0)
+    check_list_u64(bitset.to_indices(b), [64, 65, 127, 129], "after toggle/clear_bit")?
+
+    // Shrink across partial word boundary and regrow: tail bits must stay clear.
+    bitset.resize(mut b, 65)
+    check_list_u64(bitset.to_indices(b), [64], "after shrink to 65")?
+    bitset.resize(mut b, 130)
+    check_list_u64(bitset.to_indices(b), [64], "tail bits leaked after regrow")?
+
+    bitset.clear_all(mut b)
+    if !bitset.is_empty(b) || bitset.count_ones(b) != 0 || bitset.len(b) != 130 {
+        return Error("clear_all failed")
+    }
+    Ok(())
+}
+
+// Ported from petgraph/fixedbitset set algebra tests across equal and differing lengths.
+@test
+pub fn set_algebra_across_differing_lengths() -> Result[(), String] {
+    let mut a = bitset.with_bits(130)
+    let mut b = bitset.with_bits(70)
+    bitset.set(mut a, 1)
+    bitset.set(mut a, 63)
+    bitset.set(mut a, 64)
+    bitset.set(mut a, 129)
+
+    bitset.set(mut b, 2)
+    bitset.set(mut b, 63)
+    bitset.set(mut b, 69)
+
+    let u = bitset.union(a, b)
+    check_list_u64(bitset.to_indices(u), [1, 2, 63, 64, 69, 129], "union(a, b)")?
+    if !bitset.same_bits(u, bitset.union(b, a)) {
+        return Error("union not commutative")
+    }
+
+    let inter = bitset.intersect(a, b)
+    check_list_u64(bitset.to_indices(inter), [63], "intersect(a, b)")?
+    if !bitset.same_bits(inter, bitset.intersect(b, a)) {
+        return Error("intersect not commutative")
+    }
+
+    let diff_ab = bitset.difference(a, b)
+    check_list_u64(bitset.to_indices(diff_ab), [1, 64, 129], "difference(a, b)")?
+    let diff_ba = bitset.difference(b, a)
+    check_list_u64(bitset.to_indices(diff_ba), [2, 69], "difference(b, a)")?
+
+    let sym = bitset.symmetric_difference(a, b)
+    check_list_u64(bitset.to_indices(sym), [1, 2, 64, 69, 129], "symmetric_difference(a, b)")?
+    if !bitset.same_bits(sym, bitset.union(diff_ab, diff_ba)) {
+        return Error("sym_diff != (a\\b) U (b\\a)")
+    }
+
+    if !bitset.is_subset(inter, a) || !bitset.is_subset(inter, b) {
+        return Error("intersect must be subset of both operands")
+    }
+    if !bitset.is_subset(a, u) || !bitset.is_subset(b, u) {
+        return Error("operands must be subsets of union")
+    }
+    if bitset.is_subset(a, b) || bitset.is_subset(b, a) {
+        return Error("incomparable sets reported as subset")
+    }
+    if !bitset.is_disjoint(diff_ab, b) || !bitset.is_disjoint(diff_ba, a) {
+        return Error("difference must be disjoint from subtracted set")
+    }
+    if bitset.is_disjoint(a, b) {
+        return Error("overlapping sets reported as disjoint")
+    }
+
+    // Longer bitset with only low bits set IS a subset of a shorter bitset.
+    let mut wide_low = bitset.with_bits(200)
+    bitset.set(mut wide_low, 2)
+    bitset.set(mut wide_low, 63)
+    if !bitset.is_subset(wide_low, b) {
+        return Error("wide bitset with zero upper words should be subset of narrower b")
+    }
+    bitset.set(mut wide_low, 150)
+    if bitset.is_subset(wide_low, b) {
+        return Error("wide bitset with bit 150 set must not be subset of 70-bit b")
+    }
+    Ok(())
+}
+
+fn model_resize(mut m: List[bool], n: u64) {
+    let have = list.len(m)
+    if n < have {
+        list.truncate(mut m, n)
+    } else if n > have {
+        list.fill(mut m, n - have, false)
+    }
+}
+
+fn model_test(m: List[bool], i: u64) -> bool {
+    if i < list.len(m) {
+        m[i]
+    } else {
+        false
+    }
+}
+
+fn model_indices(m: List[bool]) -> List[u64] {
+    let mut out: List[u64] = list.new()
+    for i in 0u64 .. list.len(m) {
+        if m[i] {
+            list.push(mut out, i)
+        }
+    }
+    take out
+}
+
+fn model_next(m: List[bool], from: u64) -> Option[u64] {
+    let mut i = from
+    while i < list.len(m) {
+        if m[i] {
+            return Some(i)
+        }
+        i += 1
+    }
+    None
+}
+
+fn agrees_with_model(s: bitset.BitSet, m: List[bool]) -> Result[(), String] {
+    let n = list.len(m)
+    let want_idx = model_indices(m)
+    let want_count = list.len(want_idx)
+    if bitset.len(s) != n {
+        return Error("bitset len diverged")
+    }
+    if bitset.count_ones(s) != want_count || bitset.is_empty(s) != (want_count == 0) {
+        return Error("count_ones/is_empty diverged")
+    }
+    check_opt_u64(bitset.first_set(s), model_next(m, 0), "first_set diverged")?
+    check_list_u64(bitset.to_indices(s), want_idx, "to_indices diverged")?
+    let limit = n + 3
+    for i in 0u64 .. limit {
+        if bitset.test(s, i) != model_test(m, i) {
+            return Error("test(i) diverged")
+        }
+        check_opt_u64(bitset.next_set_from(s, i), model_next(m, i), "next_set_from diverged")?
+    }
+    Ok(())
+}
+
+@test
+pub fn differential_model_check_bitset_and_set_ops() -> Result[(), String] {
+    let mut a = bitset.with_bits(0)
+    let mut b = bitset.with_bits(0)
+    let mut ma: List[bool] = list.new()
+    let mut mb: List[bool] = list.new()
+    let mut seed = 0xd1b54a32d192ed03u64
+
+    for step_idx in 0u64 .. 260 {
+        seed = lcg(seed)
+        let target_b = (seed & 1) == 1
+        let op = (seed >> 1) % 10
+        let arg = seed >> 5
+
+        if !target_b {
+            let n = bitset.len(a)
+            if op <= 2 && n > 0 {
+                let i = arg % n
+                bitset.set(mut a, i)
+                ma[i] = true
+            } else if op <= 4 && n > 0 {
+                let i = arg % n
+                bitset.clear_bit(mut a, i)
+                ma[i] = false
+            } else if op <= 6 && n > 0 {
+                let i = arg % n
+                bitset.toggle(mut a, i)
+                ma[i] = !ma[i]
+            } else if op == 7 {
+                bitset.clear_all(mut a)
+                for j in 0u64 .. list.len(ma) {
+                    ma[j] = false
+                }
+            } else {
+                let next_len = arg % 195
+                bitset.resize(mut a, next_len)
+                model_resize(mut ma, next_len)
+            }
+            agrees_with_model(a, ma)?
+        } else {
+            let n = bitset.len(b)
+            if op <= 2 && n > 0 {
+                let i = arg % n
+                bitset.set(mut b, i)
+                mb[i] = true
+            } else if op <= 4 && n > 0 {
+                let i = arg % n
+                bitset.clear_bit(mut b, i)
+                mb[i] = false
+            } else if op <= 6 && n > 0 {
+                let i = arg % n
+                bitset.toggle(mut b, i)
+                mb[i] = !mb[i]
+            } else if op == 7 {
+                bitset.clear_all(mut b)
+                for j in 0u64 .. list.len(mb) {
+                    mb[j] = false
+                }
+            } else {
+                let next_len = arg % 195
+                bitset.resize(mut b, next_len)
+                model_resize(mut mb, next_len)
+            }
+            agrees_with_model(b, mb)?
+        }
+
+        // Every 4th step, cross-check all binary set operations against naive models.
+        if step_idx % 4 == 0 {
+            let max_n = if list.len(ma) > list.len(mb) {
+                list.len(ma)
+            } else {
+                list.len(mb)
+            }
+            let min_n = if list.len(ma) < list.len(mb) {
+                list.len(ma)
+            } else {
+                list.len(mb)
+            }
+            let u = bitset.union(a, b)
+            let inter = bitset.intersect(a, b)
+            let diff = bitset.difference(a, b)
+            let sym = bitset.symmetric_difference(a, b)
+
+            let mut want_sub = true
+            let mut want_disj = true
+            let mut want_same = true
+            for i in 0u64 .. max_n {
+                let ba = model_test(ma, i)
+                let bb = model_test(mb, i)
+                if bitset.test(u, i) != (ba || bb) {
+                    return Error("model union diverged")
+                }
+                if bitset.test(inter, i) != (ba && bb) {
+                    return Error("model intersect diverged")
+                }
+                if bitset.test(diff, i) != (ba && !bb) {
+                    return Error("model difference diverged")
+                }
+                if bitset.test(sym, i) != (ba != bb) {
+                    return Error("model symmetric_difference diverged")
+                }
+                if ba && !bb {
+                    want_sub = false
+                }
+                if ba && bb {
+                    want_disj = false
+                }
+                if ba != bb {
+                    want_same = false
+                }
+            }
+            if bitset.len(u) != max_n
+                || bitset.len(inter) != min_n
+                || bitset.len(diff) != list.len(ma)
+                || bitset.len(sym) != max_n {
+                return Error("binary op result length diverged")
+            }
+            if bitset.is_subset(a, b) != want_sub {
+                return Error("model is_subset diverged")
+            }
+            if bitset.is_disjoint(a, b) != want_disj {
+                return Error("model is_disjoint diverged")
+            }
+            if bitset.same_bits(a, b) != want_same {
+                return Error("model same_bits diverged")
+            }
+        }
+    }
+    Ok(())
+}

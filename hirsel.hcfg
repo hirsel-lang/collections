@@ -1,0 +1,28 @@
+pkg_v1.Package(
+    name: "hirsel.ai/collections",
+    version: "1.0.0",
+    min_hirsel: "0.5.0",
+    description: Some(
+        "Pure-Hirsel indexed and bounded collections: string interner, ring buffer, LRU cache, and dense bitset.",
+    ),
+    topics: Some(["collections", "intern", "ring", "lru", "bitset"]),
+    charge: ChargeV1,
+    sources: [
+        ("intern.hirsel", "intern"),
+        ("ring.hirsel", "ring"),
+        ("lru.hirsel", "lru"),
+        ("bitset.hirsel", "bitset"),
+    ],
+    dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
+    tests: Some(Tests(
+        sources: [
+            ("laws/intern_laws.hirsel", "intern_laws"),
+            ("laws/ring_laws.hirsel", "ring_laws"),
+            ("laws/lru_laws.hirsel", "lru_laws"),
+            ("laws/bitset_laws.hirsel", "bitset_laws"),
+        ],
+        root_limit: Some(268435456),
+        grants: [],
+        runs: [],
+    )),
+)
