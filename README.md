@@ -50,12 +50,11 @@ structures for Hirsel packages, depending only on toolchain `std@1`.
   lists may issue identical handles. Handle operations take O(1) time, with
   amortized O(1) insertion as storage grows.
 
-See the [packed consumer](examples/consumer/main.hirsel) for examples.
+See the [consumer example](examples/consumer/main.hirsel) for examples.
 
 ## Authority
 
-The package requires no authority (`[]`). The packed audit checks every export
-for effects. Hirsel reports a conditional verdict because `lru.with_get_mut`
+The package requires no authority (`[]`). `hirsel audit` reports every export's effects. Hirsel reports a conditional verdict because `lru.with_get_mut`
 takes a caller-supplied function. The three modules added in 1.1.0 carry no
 callbacks or authority.
 
@@ -64,8 +63,7 @@ callbacks or authority.
 ```sh
 hirsel fmt --check .
 hirsel check . --locked
-hirsel test . --locked --rerun --backend cranelift,llvm
-tools/check-packed
+hirsel test . --all --frozen -j 2
 hirsel pack . --frozen --output collections.hpkg
 ```
 
