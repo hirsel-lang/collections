@@ -6,6 +6,8 @@ pub opaque type Handle: key + send {
     generation: u64,
 }
 
+// A live slot has an odd generation. The sentinel, free slots and retired slots
+// have even ones, so a handle whose generation matches always names a live slot.
 type Node[T]: shareable + send {
     prev: u64,
     next: u64,
@@ -34,10 +36,7 @@ pub fn is_empty[T](xs: DList[T]) -> bool noalloc {
 }
 
 pub fn contains[T](xs: DList[T], h: Handle) -> bool noalloc {
-    h.slot != 0
-        && h.slot < list.len(xs.nodes)
-        && xs.nodes[h.slot].generation == h.generation
-        && option.is_some(xs.nodes[h.slot].value)
+    h.slot < list.len(xs.nodes) && xs.nodes[h.slot].generation == h.generation
 }
 
 pub fn get[T](xs: DList[T], h: Handle) -> Option[View[T]] in xs noalloc {
@@ -79,35 +78,22 @@ pub fn prev[T](xs: DList[T], h: Handle) -> Option[Handle] noalloc {
     handle(xs, xs.nodes[h.slot].prev)
 }
 
-fn link[T](mut xs: DList[T], left: u64, right: u64) noalloc {
-    xs.nodes[left].next = right
-    xs.nodes[right].prev = left
-}
-
-fn detach[T](mut xs: DList[T], slot: u64) noalloc {
-    let left = xs.nodes[slot].prev
-    let right = xs.nodes[slot].next
-    link(mut xs, left, right)
-}
-
-fn attach[T](mut xs: DList[T], slot: u64, right: u64) noalloc {
-    let left = xs.nodes[right].prev
-    link(mut xs, left, slot)
-    link(mut xs, slot, right)
-}
-
 fn insert[T](mut xs: DList[T], right: u64, take value: T) -> Handle {
+    let left = xs.nodes[right].prev
     let mut slot = xs.free
+    let mut generation: u64 = 1
     if slot == 0 {
         slot = list.len(xs.nodes)
-        list.push(mut xs.nodes, Node(prev: 0, next: 0, generation: 0, value: Some(take value)))
+        list.push(mut xs.nodes, Node(prev: left, next: right, generation, value: Some(take value)))
     } else {
+        generation = xs.nodes[slot].generation + 1
         xs.free = xs.nodes[slot].next
-        let _ = replace(mut xs.nodes[slot].value, Some(take value))
+        xs.nodes[slot] = Node(prev: left, next: right, generation, value: Some(take value))
     }
-    attach(mut xs, slot, right)
+    xs.nodes[left].next = slot
+    xs.nodes[right].prev = slot
     xs.count += 1
-    Handle(slot, generation: xs.nodes[slot].generation)
+    Handle(slot, generation)
 }
 
 pub fn push_front[T](mut xs: DList[T], take value: T) -> Handle {
@@ -140,13 +126,19 @@ fn unlink[T](mut xs: DList[T], slot: u64) -> Option[T] {
     if slot == 0 {
         return None
     }
-    detach(mut xs, slot)
+    let left = xs.nodes[slot].prev
+    let right = xs.nodes[slot].next
+    let generation = xs.nodes[slot].generation
+    xs.nodes[left].next = right
+    xs.nodes[right].prev = left
     xs.count -= 1
-    // Retire a slot permanently instead of reviving a stale handle on wrap.
-    if xs.nodes[slot].generation < 0xffffffffffffffff {
-        xs.nodes[slot].generation += 1
+    if generation < 0xffffffffffffffff {
+        xs.nodes[slot].generation = generation + 1
         xs.nodes[slot].next = xs.free
         xs.free = slot
+    } else {
+        // Retire the slot instead of reviving a stale handle on wrap.
+        xs.nodes[slot].generation = 0
     }
     replace(mut xs.nodes[slot].value, None)
 }
@@ -168,14 +160,31 @@ pub fn pop_back[T](mut xs: DList[T]) -> Option[T] {
     unlink(mut xs, last)
 }
 
+fn move_before[T](mut xs: DList[T], slot: u64, right: u64) noalloc {
+    if slot == right {
+        return
+    }
+    let left = xs.nodes[right].prev
+    if left == slot {
+        return
+    }
+    let old_left = xs.nodes[slot].prev
+    let old_right = xs.nodes[slot].next
+    xs.nodes[old_left].next = old_right
+    xs.nodes[old_right].prev = old_left
+    xs.nodes[slot].prev = left
+    xs.nodes[slot].next = right
+    xs.nodes[left].next = slot
+    xs.nodes[right].prev = slot
+}
+
 /// Moves preserve all handles and return false for an invalid handle.
 pub fn move_to_front[T](mut xs: DList[T], h: Handle) -> bool noalloc {
     if !contains(xs, h) {
         return false
     }
-    detach(mut xs, h.slot)
     let first = xs.nodes[0].next
-    attach(mut xs, h.slot, first)
+    move_before(mut xs, h.slot, first)
     true
 }
 
@@ -183,7 +192,6 @@ pub fn move_to_back[T](mut xs: DList[T], h: Handle) -> bool noalloc {
     if !contains(xs, h) {
         return false
     }
-    detach(mut xs, h.slot)
-    attach(mut xs, h.slot, 0)
+    move_before(mut xs, h.slot, 0)
     true
 }
