@@ -12,6 +12,8 @@ pub opaque type BitSet: shareable + send {
 
 const WORD_BITS: u64 = 64
 
+const LANES: u64 = 2
+
 const ALL_ONES: u64 = 0xffffffffffffffffu64
 
 fn words_for(n: u64) -> u64 noalloc {
@@ -115,12 +117,8 @@ pub fn test(s: BitSet, i: u64) -> bool noalloc {
 /// Total number of set bits (popcount).
 pub fn count_ones(s: BitSet) -> u64 noalloc {
     let mut total: u64 = 0
-    let mut i: u64 = 0
-    let n = list.len(s.words)
-    while i < n {
-        let ones: u64 = int.widen(int.count_ones(s.words[i]))
-        total = int.wrapping_add(total, ones)
-        i += 1
+    for word in s.words {
+        total = int.wrapping_add(total, int.widen(int.count_ones(word)))
     }
     total
 }
@@ -149,63 +147,63 @@ pub fn next_set_from(s: BitSet, from: u64) -> Option[u64] noalloc {
     if from >= s.bits {
         return None
     }
-    let n = list.len(s.words)
     let mut at = from / WORD_BITS
-    let shift = from % WORD_BITS
-    let mut word = s.words[at] & (ALL_ONES << shift)
-    while at < n {
-        if word != 0 {
-            let lane: u64 = int.widen(int.trailing_zeros(word))
-            let bit = at * WORD_BITS + lane
-            return if bit < s.bits {
-                Some(bit)
-            } else {
-                None
-            }
-        }
+    let mut word = s.words[at] & (ALL_ONES << (from % WORD_BITS))
+    while word == 0 {
         at += 1
-        if at < n {
-            word = s.words[at]
+        if at >= list.len(s.words) {
+            return None
         }
+        word = s.words[at]
     }
-    None
+    let lane: u64 = int.widen(int.trailing_zeros(word))
+    Some(at * WORD_BITS + lane)
 }
 
 /// Returns a new bitset containing bits set in `a` OR `b` (`len = max(len(a), len(b))`).
 pub fn union(a: BitSet, b: BitSet) -> BitSet {
-    let out_bits = max_u64(a.bits, b.bits)
     let wa = list.len(a.words)
     let wb = list.len(b.words)
     let common = min_u64(wa, wb)
-    let total = max_u64(wa, wb)
-    let mut out: List[u64] = list.with_capacity(total)
+    let mut out: List[u64] = clone(
+        if wa < wb {
+            view b.words
+        } else {
+            view a.words
+        },
+    )
     let mut i: u64 = 0
+    while i + LANES <= common {
+        let x: Simd[u64, 2] = list.lanes(a.words, i)
+        let y: Simd[u64, 2] = list.lanes(b.words, i)
+        list.set_lanes(mut out, i, x | y)
+        i += LANES
+    }
     while i < common {
-        list.push(mut out, a.words[i] | b.words[i])
+        out[i] = a.words[i] | b.words[i]
         i += 1
     }
-    while i < wa {
-        list.push(mut out, a.words[i])
-        i += 1
-    }
-    while i < wb {
-        list.push(mut out, b.words[i])
-        i += 1
-    }
-    BitSet(words: take out, bits: out_bits)
+    BitSet(words: take out, bits: max_u64(a.bits, b.bits))
 }
 
 /// Returns a new bitset containing bits set in BOTH `a` AND `b` (`len = min(len(a), len(b))`).
 pub fn intersect(a: BitSet, b: BitSet) -> BitSet {
-    let out_bits = min_u64(a.bits, b.bits)
-    let total = words_for(out_bits)
-    let mut out: List[u64] = list.with_capacity(total)
+    let wa = list.len(a.words)
+    let wb = list.len(b.words)
+    let common = min_u64(wa, wb)
+    let mut out: List[u64] = clone(list.slice(a.words, 0, common))
     let mut i: u64 = 0
-    while i < total {
-        list.push(mut out, a.words[i] & b.words[i])
+    while i + LANES <= common {
+        let x: Simd[u64, 2] = list.lanes(a.words, i)
+        let y: Simd[u64, 2] = list.lanes(b.words, i)
+        list.set_lanes(mut out, i, x & y)
+        i += LANES
+    }
+    while i < common {
+        out[i] = a.words[i] & b.words[i]
         i += 1
     }
-    BitSet(words: take out, bits: out_bits)
+    BitSet(words: take out, bits: min_u64(a.bits, b.bits))
 }
 
 /// Returns a new bitset containing bits set in `a` AND NOT in `b` (`len = len(a)`).
@@ -213,14 +211,16 @@ pub fn difference(a: BitSet, b: BitSet) -> BitSet {
     let wa = list.len(a.words)
     let wb = list.len(b.words)
     let common = min_u64(wa, wb)
-    let mut out: List[u64] = list.with_capacity(wa)
+    let mut out: List[u64] = clone(a.words)
     let mut i: u64 = 0
-    while i < common {
-        list.push(mut out, a.words[i] & (b.words[i] ^ ALL_ONES))
-        i += 1
+    while i + LANES <= common {
+        let x: Simd[u64, 2] = list.lanes(a.words, i)
+        let y: Simd[u64, 2] = list.lanes(b.words, i)
+        list.set_lanes(mut out, i, x & ~y)
+        i += LANES
     }
-    while i < wa {
-        list.push(mut out, a.words[i])
+    while i < common {
+        out[i] = a.words[i] & ~b.words[i]
         i += 1
     }
     BitSet(words: take out, bits: a.bits)
@@ -228,26 +228,28 @@ pub fn difference(a: BitSet, b: BitSet) -> BitSet {
 
 /// Returns a new bitset containing bits set in `a` XOR `b` (`len = max(len(a), len(b))`).
 pub fn symmetric_difference(a: BitSet, b: BitSet) -> BitSet {
-    let out_bits = max_u64(a.bits, b.bits)
     let wa = list.len(a.words)
     let wb = list.len(b.words)
     let common = min_u64(wa, wb)
-    let total = max_u64(wa, wb)
-    let mut out: List[u64] = list.with_capacity(total)
+    let mut out: List[u64] = clone(
+        if wa < wb {
+            view b.words
+        } else {
+            view a.words
+        },
+    )
     let mut i: u64 = 0
+    while i + LANES <= common {
+        let x: Simd[u64, 2] = list.lanes(a.words, i)
+        let y: Simd[u64, 2] = list.lanes(b.words, i)
+        list.set_lanes(mut out, i, x ^ y)
+        i += LANES
+    }
     while i < common {
-        list.push(mut out, a.words[i] ^ b.words[i])
+        out[i] = a.words[i] ^ b.words[i]
         i += 1
     }
-    while i < wa {
-        list.push(mut out, a.words[i])
-        i += 1
-    }
-    while i < wb {
-        list.push(mut out, b.words[i])
-        i += 1
-    }
-    BitSet(words: take out, bits: out_bits)
+    BitSet(words: take out, bits: max_u64(a.bits, b.bits))
 }
 
 /// Whether every set bit in `a` is also set in `b` (supports differing lengths).
@@ -256,8 +258,16 @@ pub fn is_subset(a: BitSet, b: BitSet) -> bool noalloc {
     let wb = list.len(b.words)
     let common = min_u64(wa, wb)
     let mut i: u64 = 0
+    while i + LANES <= common {
+        let x: Simd[u64, 2] = list.lanes(a.words, i)
+        let y: Simd[u64, 2] = list.lanes(b.words, i)
+        if simd.any(x & ~y) {
+            return false
+        }
+        i += LANES
+    }
     while i < common {
-        if (a.words[i] & (b.words[i] ^ ALL_ONES)) != 0 {
+        if a.words[i] & ~b.words[i] != 0 {
             return false
         }
         i += 1
@@ -275,8 +285,16 @@ pub fn is_subset(a: BitSet, b: BitSet) -> bool noalloc {
 pub fn is_disjoint(a: BitSet, b: BitSet) -> bool noalloc {
     let common = min_u64(list.len(a.words), list.len(b.words))
     let mut i: u64 = 0
+    while i + LANES <= common {
+        let x: Simd[u64, 2] = list.lanes(a.words, i)
+        let y: Simd[u64, 2] = list.lanes(b.words, i)
+        if simd.any(x & y) {
+            return false
+        }
+        i += LANES
+    }
     while i < common {
-        if (a.words[i] & b.words[i]) != 0 {
+        if a.words[i] & b.words[i] != 0 {
             return false
         }
         i += 1
