@@ -35,9 +35,8 @@ fn heapify[T: ordered](mut items: List[T]) {
 /// items in breadth-first order. Each push already satisfies its parent.
 pub fn from_list[T: ordered](take items: List[T]) -> heap.Heap[T] {
     heapify(mut items)
-    std.list.reverse(mut items)
     let mut h: heap.Heap[T] = heap.new()
-    while let Some(take item) = list.pop(mut items) {
+    for take item in take items {
         heap.push(mut h, take item)
     }
     take h
