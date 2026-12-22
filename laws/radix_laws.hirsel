@@ -93,11 +93,23 @@ fn updates_and_scans_match_a_map() -> Result[(), String] {
         [255u8],
         [255u8, 0u8],
     ]
+    // Edges longer than one node can hold, parting at and around its last byte.
+    let mut long: Bytes = b"alp"
+    for i in 3u64 .. 700 {
+        if i == 130 || i == 257 || i == 258 || i == 259 || i == 514 {
+            list.push(mut keys, clone(long))
+            let mut other = clone(long)
+            list.push(mut other, 9u8)
+            list.push(mut keys, take other)
+        }
+        list.push(mut long, int.truncate(i * 7))
+    }
+    list.push(mut keys, take long)
     list.sort_ordered(mut keys)
     let mut t: radix.RadixTree[u64] = radix.new()
     let mut model: Map[Bytes, u64] = map.new()
     let mut seed = 41u64
-    for i in 0u64 .. 320 {
+    for i in 0u64 .. 600 {
         seed = (seed * 48271) % 2147483647
         let key = view keys[seed % list.len(keys)]
         let old = option.copied(map.get(model, key))
