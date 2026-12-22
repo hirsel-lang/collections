@@ -67,7 +67,9 @@ hirsel test . --all --frozen -j 2
 hirsel pack . --frozen --output collections.hpkg
 ```
 
-The law suites port test cases from `Kixiron/lasso`, `NULLx76/ringbuffer`,
-`hashicorp/golang-lru`, `jeromefroe/lru-rs`, and `petgraph/fixedbitset`, and
-run seeded differential model checks comparing every module against naive
-reference models.
+The laws run seeded differential checks of every module against naive reference
+models. Two suites also carry translated upstream cases, with the notice in the
+file: `laws/intern_laws.hirsel` from `Kixiron/lasso` (MIT, revision
+`85aacda9a227`) and `laws/golang_lru_laws.hirsel` from `hashicorp/golang-lru`
+(MPL-2.0, revision `2bb29091a6c3`). That one file is under the MPL-2.0; the rest
+of the package is MIT.

@@ -72,7 +72,7 @@ pub fn single_slot_and_non_power_of_two_wrap_around() -> Result[(), String] {
     check_opt_u64(ring.pop_back(mut one), Some(3), "cap 1 pop_back")?
     check_opt_u64(ring.pop_front(mut one), None, "cap 1 empty pop")?
 
-    // Non-power-of-two capacity 7 (ported from NULLx76/ringbuffer).
+    // A capacity that is not a power of two.
     let mut r: ring.Ring[u64] = ring.with_capacity(7)
     for i in 1u64 .. 8 {
         match ring.push_back(mut r, i) {

@@ -33,8 +33,8 @@ jobs:
         hirsel.ai/collections@1/intern_laws/edge_strings_utf8_empty_and_clear
         hirsel.ai/collections@1/intern_laws/differential_model_check_interner
         hirsel.ai/collections@1/lru_laws/zero_and_one_capacity_edge_cases
-        hirsel.ai/collections@1/lru_laws/golang_lru_suite_eviction_peek_contains_and_same_key
-        hirsel.ai/collections@1/lru_laws/lru_rs_touch_mut_pop_and_strings
+        hirsel.ai/collections@1/golang_lru_laws/eviction_peek_contains_and_same_key
+        hirsel.ai/collections@1/lru_laws/touch_mutate_and_pop_follow_recency
         hirsel.ai/collections@1/lru_laws/differential_model_check_lru_across_capacities
         hirsel.ai/collections@1/lru_laws/eviction_and_removal_reuse_slots
         hirsel.ai/collections@1/radix_laws/split_collapse_and_reinsert_owned_values

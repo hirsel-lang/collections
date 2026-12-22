@@ -2,7 +2,7 @@
 //!
 //! Assigns deterministic dense `u64` IDs (`0 .. len`) in first-seen insertion order.
 //! Lookup by string and resolution by ID are both O(1) expected / worst-case.
-//! Inspired by `CAD97/lasso` (`Rodeo`) and Hirsel's compiler interners.
+//! Inspired by `Kixiron/lasso` (`Rodeo`) and Hirsel's compiler interners.
 pub opaque type Interner: shareable + send {
     ids: Map[String, u64],
     strings: List[String],

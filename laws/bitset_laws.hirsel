@@ -82,7 +82,6 @@ pub fn empty_and_word_boundary_bits() -> Result[(), String] {
     Ok(())
 }
 
-// Ported from petgraph/fixedbitset set algebra tests across equal and differing lengths.
 @test
 pub fn set_algebra_across_differing_lengths() -> Result[(), String] {
     let mut a = bitset.with_bits(130)

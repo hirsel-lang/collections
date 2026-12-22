@@ -22,6 +22,7 @@ pkg_v1.Package(
             ("laws/intern_laws.hirsel", "intern_laws"),
             ("laws/ring_laws.hirsel", "ring_laws"),
             ("laws/lru_laws.hirsel", "lru_laws"),
+            ("laws/golang_lru_laws.hirsel", "golang_lru_laws"),
             ("laws/bitset_laws.hirsel", "bitset_laws"),
             ("laws/dlist_laws.hirsel", "dlist_laws"),
             ("laws/radix_laws.hirsel", "radix_laws"),
