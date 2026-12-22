@@ -267,3 +267,61 @@ pub fn differential_model_check_interner() -> Result[(), String] {
     }
     Ok(())
 }
+
+// The first 140 names share the low 18 bits of the table's hash, more than one search
+// reaches. The last twelve are three groups that share all 32 bits it keeps.
+@test
+pub fn names_that_collide_keep_their_own_ids() -> Result[(), String] {
+    let mut numbers: List[u64] = list.new()
+    for row in [
+        "267089 426698 1698334 1776296 2302724 2632761 2778478 2786011 2888561 3200129",
+        "3466401 3481356 3643278 3728065 3779168 4269198 4465987 4521743 4756808 4851744",
+        "6432700 7295495 7313375 7884352 8084404 8136439 8156827 8596194 8807148 9416862",
+        "9477968 9636125 10009365 10110118 10118821 10191017 10369881 10505235 10548042",
+        "10586130 10638384 10955782 11361809 11369116 11448983 11556563 11883198 12108744",
+        "12189643 12233573 12568830 12622572 13233440 13309924 13319675 13779146 13840375",
+        "14080263 14194738 14329085 14747667 14905431 15516527 15541156 16424324 17068792",
+        "17427219 17536535 17729495 17777838 18030034 18204953 18693495 19018431 19056727",
+        "20027113 21133739 21145172 21719388 21798087 23014604 23093703 23165940 24024874",
+        "24374256 24468908 24943277 25019594 25024145 25098293 25105956 26359164 26393963",
+        "26803548 26882447 27053727 28818909 28852104 29724356 30278276 30301717 30416408",
+        "30588451 30651936 31168919 31265220 31396851 31727042 32024033 32082658 32138568",
+        "32533326 32671124 34470996 34903711 35605170 35876578 36066214 36559117 37013266",
+        "37088527 37618488 37625946 37773502 38202432 38356864 38786006 38847309 38940630",
+        "39006798 39087497 39488841 39786997 39817758 39908625 39989720 40099317 40153056",
+        "40295234 40530647 1055826 1808201 4506453 28011810 1051836 1804211 4502463 28051910",
+        "1056827 1809202 4507452 28061800",
+    ] {
+        let mut number: u64 = 0
+        for c in string.as_bytes(row) {
+            if c == 32 {
+                list.push(mut numbers, number)
+                number = 0
+            } else {
+                let digit: u64 = int.widen(c)
+                number = number * 10 + digit - 48
+            }
+        }
+        list.push(mut numbers, number)
+    }
+    let mut pool = intern.new()
+    for round in 0u64 .. 2 {
+        for i in 0u64 .. list.len(numbers) {
+            let name = "name \(numbers[i])"
+            if round == 0 && intern.contains(pool, name) {
+                return Error("found a name before it was added")
+            }
+            if intern.intern(mut pool, name) != i {
+                return Error("a colliding name has the wrong ID")
+            }
+        }
+    }
+    for i in 0u64 .. list.len(numbers) {
+        let name = "name \(numbers[i])"
+        check_opt_u64(intern.lookup(pool, name), Some(i), "colliding lookup")?
+        check_opt_str(intern.resolve(pool, i), Some(name), "colliding resolve")?
+    }
+    intern.clear(mut pool)
+    let last = numbers[list.len(numbers) - 1]
+    check_opt_u64(intern.lookup(pool, "name \(last)"), None, "colliding lookup after clear")
+}

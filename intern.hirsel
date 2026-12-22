@@ -3,24 +3,132 @@
 //! Assigns deterministic dense `u64` IDs (`0 .. len`) in first-seen insertion order.
 //! Lookup by string and resolution by ID are both O(1) expected / worst-case.
 //! Inspired by `Kixiron/lasso` (`Rodeo`) and Hirsel's compiler interners.
+//!
+//! Each string is stored once. An open-addressed table holds one word per string,
+//! 32 bits of its hash above its ID plus one. The few strings that find another with
+//! the same bits or no free word within reach go in an ordinary map instead, so
+//! strings chosen to collide cost a bounded search and one map lookup.
 pub opaque type Interner: shareable + send {
-    ids: Map[String, u64],
+    words: List[u64],
     strings: List[String],
+    clashes: Map[String, u64],
+}
+
+const REACH: u64 = 128
+
+// Each step is a bijection of the running hash, so two strings that differ in only
+// one word never share it.
+fn tag(s: String) -> u64 noalloc {
+    let b = string.as_bytes(s)
+    let n = list.len(b)
+    let mut h = n
+    let mut i = 0u64
+    while i + 8 <= n {
+        let w: u64 = list.word_le(b, i)
+        h = int.wrapping_mul(h ^ w, 0x9e3779b97f4a7c15)
+        h = h ^ (h >> 32)
+        i += 8
+    }
+    let mut w = 0u64
+    if n >= 8 {
+        if i < n {
+            let last: u64 = list.word_le(b, n - 8)
+            w = last >> ((i + 8 - n) * 8)
+        }
+    } else {
+        while i < n {
+            let byte: u64 = int.widen(b[i])
+            w = (w << 8) | byte
+            i += 1
+        }
+    }
+    int.wrapping_mul(h ^ w, 0x9e3779b97f4a7c15) >> 32
+}
+
+fn find(pool: Interner, tag: u64, s: String) -> Option[u64] noalloc {
+    let n = list.len(pool.words)
+    let mut at = tag
+    let end = tag + order.min(n, REACH)
+    while at < end {
+        let word = pool.words[at & (n - 1)]
+        if word >> 32 == tag && word != 0 {
+            let id = (word & 0xffffffff) - 1
+            if pool.strings[id] == s {
+                return Some(id)
+            }
+            break
+        }
+        if word == 0 {
+            break
+        }
+        at += 1
+    }
+    if map.is_empty(pool.clashes) {
+        return None
+    }
+    option.copied(map.get(pool.clashes, s))
+}
+
+// Put the word in the first free place within reach, unless its tag is there already.
+fn claim(mut words: List[u64], word: u64) -> bool noalloc {
+    let n = list.len(words)
+    let tag = word >> 32
+    for at in tag .. tag + order.min(n, REACH) {
+        let held = words[at & (n - 1)]
+        if held == 0 {
+            words[at & (n - 1)] = word
+            return true
+        }
+        if held >> 32 == tag {
+            return false
+        }
+    }
+    false
+}
+
+fn grow(mut pool: Interner, n: u64) {
+    let mut words: List[u64] = list.with_capacity(n)
+    list.fill(mut words, n, 0u64)
+    for word in pool.words {
+        if word != 0 && !claim(mut words, word) {
+            let id = (word & 0xffffffff) - 1
+            map.insert(mut pool.clashes, string.from(pool.strings[id]), id)
+        }
+    }
+    pool.words = take words
+}
+
+fn add(mut pool: Interner, tag: u64, take s: String) -> u64 {
+    let id = list.len(pool.strings)
+    assert(id < 0xffffffff)
+    list.reserve(mut pool.strings, 1)
+    let n = list.len(pool.words)
+    if id >= n / 8 * 5 {
+        grow(mut pool, order.max(16, n * 2))
+    }
+    if !claim(mut pool.words, (tag << 32) | (id + 1)) {
+        map.insert(mut pool.clashes, string.from(s), id)
+    }
+    list.push(mut pool.strings, take s)
+    id
 }
 
 /// An empty string interner with no storage allocated.
 pub fn new() -> Interner noalloc {
-    Interner(ids: map.new(), strings: list.new())
+    Interner(words: list.new(), strings: list.new(), clashes: map.new())
 }
 
 /// An empty string interner with pre-allocated capacity for `n` distinct strings.
 pub fn with_capacity(n: u64) -> Interner {
-    let mut ids: Map[String, u64] = map.new()
+    let mut pool = Interner(words: list.new(), strings: list.with_capacity(n), clashes: map.new())
     if n > 0 {
-        map.reserve(mut ids, n)
+        let mut size = 16u64
+        while size / 8 * 5 < n {
+            size *= 2
+        }
+        grow(mut pool, size)
     }
-    let strings: List[String] = list.with_capacity(n)
-    Interner(ids: take ids, strings: take strings)
+    pool
 }
 
 /// Interns `s` and returns its dense symbol ID (`0 .. len`).
@@ -29,36 +137,25 @@ pub fn with_capacity(n: u64) -> Interner {
 /// Otherwise assigns the next sequential ID `len(pool)` and stores `s`.
 /// Reservations are performed before mutation so a `Capacity` refusal leaves `pool` unchanged.
 pub fn intern(mut pool: Interner, s: String) -> u64 {
-    if let Some(id) = map.get(pool.ids, s) {
+    let t = tag(s)
+    if let Some(id) = find(pool, t, s) {
         return id
     }
-    let id = list.len(pool.strings)
-    let key = string.from(s)
-    let val = string.from(s)
-    map.reserve(mut pool.ids, 1)
-    list.reserve(mut pool.strings, 1)
-    map.insert(mut pool.ids, take key, id)
-    list.push(mut pool.strings, take val)
-    id
+    add(mut pool, t, string.from(s))
 }
 
 /// Like `intern`, taking ownership of `s` to avoid one copy when `s` is newly inserted.
 pub fn intern_owned(mut pool: Interner, take s: String) -> u64 {
-    if let Some(id) = map.get(pool.ids, s) {
+    let t = tag(s)
+    if let Some(id) = find(pool, t, s) {
         return id
     }
-    let id = list.len(pool.strings)
-    let key = string.from(s)
-    map.reserve(mut pool.ids, 1)
-    list.reserve(mut pool.strings, 1)
-    map.insert(mut pool.ids, take key, id)
-    list.push(mut pool.strings, take s)
-    id
+    add(mut pool, t, take s)
 }
 
 /// Returns the dense ID for `s`, or `None` if `s` has not been interned.
 pub fn lookup(pool: Interner, s: String) -> Option[u64] noalloc {
-    option.copied(map.get(pool.ids, s))
+    find(pool, tag(s), s)
 }
 
 /// Resolves a dense ID back to a zero-copy view of its string, or `None` if `id >= len`.
@@ -78,7 +175,7 @@ pub fn is_empty(pool: Interner) -> bool noalloc {
 
 /// Whether `s` has been interned.
 pub fn contains(pool: Interner, s: String) -> bool noalloc {
-    std.map.contains(pool.ids, s)
+    lookup(pool, s) != None
 }
 
 /// Whether `id` is a valid symbol ID in `0 .. len`.
@@ -93,6 +190,7 @@ pub fn values(pool: Interner) -> View[List[String]] in pool noalloc {
 
 /// Removes all interned strings, resetting the next assigned ID to `0`.
 pub fn clear(mut pool: Interner) {
-    std.map.clear(mut pool.ids)
+    list.clear(mut pool.words)
+    std.map.clear(mut pool.clashes)
     list.clear(mut pool.strings)
 }

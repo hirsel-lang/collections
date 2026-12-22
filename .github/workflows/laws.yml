@@ -16,7 +16,7 @@ jobs:
   laws:
     uses: hirsel-lang/.github/.github/workflows/package-laws.yml@de81aaf202f6e4f8bf4fd2fd3b3295b92bf8b273
     with:
-      floors: '{".": 27}'
+      floors: '{".": 28}'
       required: |-
         hirsel.ai/collections@1/bitset_laws/empty_and_word_boundary_bits
         hirsel.ai/collections@1/bitset_laws/set_algebra_across_differing_lengths
@@ -32,6 +32,7 @@ jobs:
         hirsel.ai/collections@1/intern_laws/lasso_interface_roundtrip_and_dedup
         hirsel.ai/collections@1/intern_laws/edge_strings_utf8_empty_and_clear
         hirsel.ai/collections@1/intern_laws/differential_model_check_interner
+        hirsel.ai/collections@1/intern_laws/names_that_collide_keep_their_own_ids
         hirsel.ai/collections@1/lru_laws/zero_and_one_capacity_edge_cases
         hirsel.ai/collections@1/golang_lru_laws/eviction_peek_contains_and_same_key
         hirsel.ai/collections@1/lru_laws/touch_mutate_and_pop_follow_recency
