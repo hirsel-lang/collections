@@ -374,3 +374,20 @@ pub fn differential_model_check_lru_across_capacities() -> Result[(), String] {
     }
     Ok(())
 }
+
+// 400 MB of values pass through four slots under the default memory limit.
+@test
+fn eviction_and_removal_reuse_slots() -> Result[(), String] {
+    let mut c: lru.Lru[u64, Inline[u64, 512]] = lru.with_capacity(4)
+    for i in 0u64 .. 100000 {
+        match lru.put(mut c, i, [i; 512]) {
+            lru.Evicted(key, value) => assert(key + 4 == i && value[511] == key),
+            lru.Inserted => assert(i < 4 || i % 3 == 1),
+            _ => fail("a fresh key was neither inserted nor evicting"),
+        }
+        if i >= 4 && i % 3 == 0 {
+            assert(option.unwrap(lru.remove(mut c, i - 3))[0] == i - 3)
+        }
+    }
+    Ok(())
+}

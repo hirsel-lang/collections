@@ -15,6 +15,36 @@ concurrency:
 jobs:
   laws:
     uses: hirsel-lang/.github/.github/workflows/package-laws.yml@bf44d0a19ff846c0a2dfbd813923d78e57371560
+    with:
+      floors: '{".": 27}'
+      required: |-
+        hirsel.ai/collections@1/bitset_laws/empty_and_word_boundary_bits
+        hirsel.ai/collections@1/bitset_laws/set_algebra_across_differing_lengths
+        hirsel.ai/collections@1/bitset_laws/differential_model_check_bitset_and_set_ops
+        hirsel.ai/collections@1/dlist_laws/invalid_and_recycled_handles_are_harmless
+        hirsel.ai/collections@1/dlist_laws/stable_handles_match_a_vector_in_both_directions
+        hirsel.ai/collections@1/dlist_laws/churn_reuses_the_slots_it_empties
+        hirsel.ai/collections@1/heap_laws/empty_and_singleton_replacement
+        hirsel.ai/collections@1/heap_laws/owned_values_and_ties
+        hirsel.ai/collections@1/heap_laws/floyd_and_top_k_match_sort_at_every_boundary
+        hirsel.ai/collections@1/heap_laws/mixed_operations_match_sorted_list
+        hirsel.ai/collections@1/intern_laws/empty_interner_invariants
+        hirsel.ai/collections@1/intern_laws/lasso_interface_roundtrip_and_dedup
+        hirsel.ai/collections@1/intern_laws/edge_strings_utf8_empty_and_clear
+        hirsel.ai/collections@1/intern_laws/differential_model_check_interner
+        hirsel.ai/collections@1/lru_laws/zero_and_one_capacity_edge_cases
+        hirsel.ai/collections@1/lru_laws/golang_lru_suite_eviction_peek_contains_and_same_key
+        hirsel.ai/collections@1/lru_laws/lru_rs_touch_mut_pop_and_strings
+        hirsel.ai/collections@1/lru_laws/differential_model_check_lru_across_capacities
+        hirsel.ai/collections@1/lru_laws/eviction_and_removal_reuse_slots
+        hirsel.ai/collections@1/radix_laws/split_collapse_and_reinsert_owned_values
+        hirsel.ai/collections@1/radix_laws/every_byte_and_long_shared_prefix
+        hirsel.ai/collections@1/radix_laws/updates_and_scans_match_a_map
+        hirsel.ai/collections@1/radix_laws/split_and_collapse_reuse_nodes
+        hirsel.ai/collections@1/ring_laws/zero_capacity_ring_is_safe
+        hirsel.ai/collections@1/ring_laws/single_slot_and_non_power_of_two_wrap_around
+        hirsel.ai/collections@1/ring_laws/owned_strings_overwrite_clear_and_drain
+        hirsel.ai/collections@1/ring_laws/differential_model_check_across_capacities
 
   consumer:
     name: packed consumer

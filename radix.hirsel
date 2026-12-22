@@ -1,10 +1,20 @@
 //! Path-compressed byte trie. Slot zero is the root and can store the empty key.
-//! Children are sorted by the first byte of their nonempty edge label.
+//! Children are sorted by the first byte of their nonempty edge label. Each child
+//! word holds that byte above a 56-bit slot, so a search reads no child node.
 
 type Node[V]: shareable + send {
     label: Bytes,
     value: Option[V],
     children: List[u64],
+}
+
+const SLOT_BITS: u64 = 56
+
+const SLOT_MASK: u64 = 0x00ffffffffffffff
+
+fn edge(byte: u8, slot: u64) -> u64 noalloc {
+    let high: u64 = int.widen(byte)
+    (high << SLOT_BITS) | slot
 }
 
 pub opaque type RadixTree[V]: shareable + send {
@@ -41,11 +51,12 @@ fn release[V](mut t: RadixTree[V], slot: u64) {
 // Lower bound among at most 256 children.
 fn branch[V](t: RadixTree[V], slot: u64, byte: u8) -> u64 {
     let children = view t.nodes[slot].children
+    let wanted: u64 = int.widen(byte)
     let mut lo = 0u64
     let mut hi = list.len(children)
     while lo < hi {
         let mid = (lo + hi) / 2
-        if t.nodes[children[mid]].label[0] < byte {
+        if children[mid] >> SLOT_BITS < wanted {
             lo = mid + 1
         } else {
             hi = mid
@@ -87,12 +98,16 @@ fn walk[V](t: RadixTree[V], key: Bytes) -> Walk {
         }
         let b = key[w.consumed]
         let i = branch(t, w.slot, b)
-        if i == list.len(node.children) || t.nodes[node.children[i]].label[0] != b {
+        if i == list.len(node.children) {
+            break
+        }
+        let child = node.children[i]
+        if child >> SLOT_BITS != int.widen(b) {
             break
         }
         w.parent = w.slot
         w.index = i
-        w.slot = node.children[i]
+        w.slot = child & SLOT_MASK
     }
     w
 }
@@ -110,9 +125,11 @@ pub fn insert[V](mut t: RadixTree[V], key: Bytes, take value: V) -> Option[V] {
         // Split the edge at the divergence, leaving its old subtree intact.
         let prefix: Bytes = clone(list.slice(t.nodes[slot].label, 0, w.matched))
         let suffix: Bytes = clone(list.slice(t.nodes[slot].label, w.matched, end))
-        let mid = alloc(mut t, Node(label: take prefix, value: None, children: [slot]))
+        let above = edge(prefix[0], 0)
+        let below = edge(suffix[0], slot)
+        let mid = alloc(mut t, Node(label: take prefix, value: None, children: [below]))
         let _ = replace(mut t.nodes[slot].label, take suffix)
-        t.nodes[w.parent].children[w.index] = mid
+        t.nodes[w.parent].children[w.index] = above | mid
         slot = mid
     }
     if w.consumed < list.len(key) {
@@ -120,7 +137,7 @@ pub fn insert[V](mut t: RadixTree[V], key: Bytes, take value: V) -> Option[V] {
         let label: Bytes = clone(list.slice(key, w.consumed, list.len(key)))
         list.reserve(mut t.nodes[slot].children, 1)
         let child = alloc(mut t, Node(label: take label, value: None, children: []))
-        std.list.insert(mut t.nodes[slot].children, i, child)
+        std.list.insert(mut t.nodes[slot].children, i, edge(key[w.consumed], child))
         slot = child
     }
     let old = replace(mut t.nodes[slot].value, Some(take value))
@@ -158,7 +175,7 @@ fn collapse[V](mut t: RadixTree[V], slot: u64) {
     if slot == 0 || option.is_some(t.nodes[slot].value) || list.len(t.nodes[slot].children) != 1 {
         return
     }
-    let child = t.nodes[slot].children[0]
+    let child = t.nodes[slot].children[0] & SLOT_MASK
     let mut label: Bytes = clone(t.nodes[slot].label)
     list.append(mut label, t.nodes[child].label)
     let _ = replace(mut t.nodes[child].label, take label)
@@ -204,7 +221,7 @@ pub fn prefix_scan[V: shareable](t: RadixTree[V], prefix: Bytes) -> List[(Bytes,
         let mut i = list.len(node.children)
         while i > 0 {
             i -= 1
-            list.push(mut stack, (node.children[i], list.len(path)))
+            list.push(mut stack, (node.children[i] & SLOT_MASK, list.len(path)))
         }
     }
     take out

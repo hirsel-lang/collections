@@ -97,3 +97,24 @@ fn stable_handles_match_a_vector_in_both_directions() -> Result[(), String] {
     }
     Ok(())
 }
+
+// 400 MB of values pass through at most four nodes under the default memory limit.
+@test
+fn churn_reuses_the_slots_it_empties() -> Result[(), String] {
+    let mut xs: dlist.DList[Inline[u64, 512]] = dlist.new()
+    for i in 0u64 .. 100000 {
+        let h = dlist.push_back(mut xs, [i; 512])
+        if dlist.len(xs) == 4 {
+            let expected = i - 3
+            let gone = if i % 2 == 0 {
+                dlist.pop_front(mut xs)
+            } else {
+                let first = option.unwrap(dlist.front(xs))
+                dlist.remove(mut xs, first)
+            }
+            assert(option.unwrap(gone)[511] == expected)
+        }
+        assert(option.unwrap(dlist.get(xs, h))[0] == i)
+    }
+    Ok(())
+}

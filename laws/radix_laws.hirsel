@@ -117,3 +117,26 @@ fn updates_and_scans_match_a_map() -> Result[(), String] {
     }
     Ok(())
 }
+
+// 400 MB of values pass through a few nodes under the default memory limit. Every step
+// splits the edge of the previous key, then collapses it again.
+@test
+fn split_and_collapse_reuse_nodes() -> Result[(), String] {
+    let mut t: radix.RadixTree[Inline[u64, 512]] = radix.new()
+    let mut last: Bytes = b"key/"
+    for i in 0u64 .. 100000 {
+        let mut key: Bytes = b"key/"
+        let low: u8 = int.truncate(i)
+        let high: u8 = int.truncate(i >> 8)
+        list.push(mut key, low)
+        list.push(mut key, high)
+        assert(option.is_none(radix.insert(mut t, key, [i; 512])))
+        if i > 0 {
+            assert(option.unwrap(radix.remove(mut t, last))[511] == i - 1)
+        }
+        assert(option.unwrap(radix.get(t, key))[0] == i)
+        last = take key
+    }
+    assert(radix.len(t) == 1)
+    Ok(())
+}
