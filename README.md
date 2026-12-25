@@ -38,9 +38,15 @@ structures for Hirsel packages, depending only on toolchain `std@1`.
   duplicates, and stores at most k values. It accepts zero and oversized bounds.
 - **`radix`** provides a path-compressed `RadixTree[V]` for arbitrary `Bytes`,
   including the empty key. `insert` and `remove` return the previous value.
-  `get` borrows an exact match and `len` counts stored keys. For shareable
-  values, `longest_prefix` returns the matched byte length and value, and
-  `prefix_scan` returns owned key-value pairs in unsigned byte order.
+  `get` borrows an exact match and `len` counts stored keys. A prefix can
+  end inside a compressed edge. `prefix_count(t, prefix)` counts matches
+  without reading values. It uses `len` for the empty prefix and otherwise
+  walks the matching subtree. `prefix_values(t, prefix, limit, visit)` lends
+  values in unsigned byte order of their keys. It stops at the limit or when
+  `visit` returns `false` and returns the number visited, including the last
+  value. A zero limit skips the lookup. Neither operation constructs keys.
+  For shareable values, `longest_prefix` returns the matched byte length and
+  value, and `prefix_scan` returns owned key-value pairs in the same order.
 - **`dlist`** provides an indexed doubly linked `DList[T]`. `push_front` and
   `push_back` return stable handles. Use `front`, `back`, `next`, `prev` and
   `get` to navigate. `move_to_front` and `move_to_back` preserve handles.

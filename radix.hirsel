@@ -488,71 +488,160 @@ pub fn remove[V](mut t: RadixTree[V], key: Bytes) -> Option[V] {
     take old
 }
 
-// Add the node's label to the path and its entry to `out`.
-fn visit[V: shareable](t: RadixTree[V], node: u64, mut path: Bytes, mut out: List[(Bytes, V)]) {
-    let head = word(t.pool, node)
-    if label_of(head) != 0 {
-        list.append(mut path, list.slice(t.pool, node + 8, node + 8 + label_of(head)))
+type Step {
+    node: u64,
+    head: u64,
+    base: u64,
+    edge: u64,
+}
+
+fn prefix_root(pool: Bytes, prefix: Bytes) -> Option[Step] noalloc {
+    let mut node = target(pool, 0)
+    let mut at = 0u64
+    loop {
+        let head = word(pool, node)
+        let len = label_of(head)
+        let same = agree(pool, node + 8, len, prefix, at)
+        if at + same == list.len(prefix) {
+            return Some(Step(node, head, base: at, edge: 0))
+        }
+        if same < len {
+            return None
+        }
+        at += len
+        let next = child(pool, node, head, prefix[at])
+        if next == 0 {
+            return None
+        }
+        node = target(pool, next)
+        at += 1
     }
-    if value_of(head) != 0 {
-        if let Some(v) = t.values[value_of(head) - 1] {
-            list.push(mut out, (clone(path), clone(v)))
+}
+
+fn walk(pool: Bytes, root: Step, visit: scoped fn(Step) -> bool) {
+    if !visit(root) || count_of(root.head) == 0 {
+        return
+    }
+    let mut open: List[(u64, u64, u64)] = []
+    let mut node = root.node
+    let mut head = root.head
+    let mut base = root.base + label_of(head)
+    let mut i = 0u64
+    loop {
+        if i == count_of(head) {
+            let Some((above, next, depth)) = list.pop(mut open) else {
+                return
+            }
+            node = above
+            head = word(pool, node)
+            i = next
+            base = depth
+        }
+        let edge = node + 8 + label_of(head) + i
+        let kid = target(pool, node + size_of(head) - 4 * i - 4)
+        let below = word(pool, kid)
+        if !visit(Step(node: kid, head: below, base, edge)) {
+            return
+        }
+        i += 1
+        if count_of(below) != 0 {
+            if i < count_of(head) {
+                list.push(mut open, (node, i, base))
+            }
+            node = kid
+            head = below
+            i = 0
+            base += 1 + label_of(head)
         }
     }
 }
 
-/// Owned entries in unsigned byte order. A prefix can end inside an edge.
-/// Iterative preorder visits only the matching subtree after the lookup.
-pub fn prefix_scan[V: shareable](t: RadixTree[V], prefix: Bytes) -> List[(Bytes, V)] {
-    let mut out: List[(Bytes, V)] = list.new()
-    let mut node = target(t.pool, 0)
-    let mut at = 0u64
-    loop {
-        let head = word(t.pool, node)
-        let len = label_of(head)
-        let same = agree(t.pool, node + 8, len, prefix, at)
-        if at + same == list.len(prefix) {
-            break
-        }
-        if same < len {
-            return take out
-        }
-        at += len
-        let next = child(t.pool, node, head, prefix[at])
-        if next == 0 {
-            return take out
-        }
-        node = target(t.pool, next)
-        at += 1
+/// Count matching keys without reading their values. The empty prefix uses len.
+pub fn prefix_count[V](t: RadixTree[V], prefix: Bytes) -> u64 {
+    if list.len(prefix) == 0 {
+        return len(t)
     }
-    let mut path: Bytes = clone(list.slice(prefix, 0, at))
-    visit(t, node, mut path, mut out)
-    let mut open: List[(u64, u64, u64)] = []
-    let mut base = list.len(path)
-    let mut i = 0u64
-    loop {
-        let head = word(t.pool, node)
-        if i == count_of(head) {
-            let Some((above, next, depth)) = list.pop(mut open) else {
-                break
+    let Some(root) = prefix_root(t.pool, prefix) else {
+        return 0
+    }
+    let mut count = 0u64
+    walk(
+        t.pool,
+        root,
+        scoped fn(step: Step) -> bool {
+            if value_of(step.head) != 0 {
+                count += 1
             }
-            node = above
-            i = next
-            base = depth
-            continue
-        }
-        let byte = t.pool[node + 8 + label_of(head) + i]
-        let kid = target(t.pool, node + size_of(head) - 4 * i - 4)
-        i += 1
-        list.truncate(mut path, base)
-        list.push(mut path, byte)
-        visit(t, kid, mut path, mut out)
-        if count_of(word(t.pool, kid)) != 0 {
-            list.push(mut open, (node, i, base))
-            node = kid
-            i = 0
-            base = list.len(path)
-        }
+            true
+        },
+    )
+    count
+}
+
+/// Lend up to limit values in unsigned key order without building keys.
+/// Returning false stops the walk. The count includes the last value visited.
+pub fn prefix_values[V](
+    t: RadixTree[V],
+    prefix: Bytes,
+    limit: u64,
+    visit: scoped fn(V) -> bool,
+) -> u64 {
+    if limit == 0 {
+        return 0
     }
+    let Some(root) = prefix_root(t.pool, prefix) else {
+        return 0
+    }
+    let mut count = 0u64
+    walk(
+        t.pool,
+        root,
+        scoped fn(step: Step) -> bool {
+            let slot = value_of(step.head)
+            if slot != 0 {
+                if let Some(v) = t.values[slot - 1] {
+                    count += 1
+                    return visit(v) && count < limit
+                }
+            }
+            true
+        },
+    )
+    count
+}
+
+/// Owned entries in unsigned byte order. A prefix can end inside an edge.
+pub fn prefix_scan[V: shareable](t: RadixTree[V], prefix: Bytes) -> List[(Bytes, V)] {
+    let Some(root) = prefix_root(t.pool, prefix) else {
+        return []
+    }
+    let mut out: List[(Bytes, V)] = if list.len(prefix) == 0 {
+        list.with_capacity(len(t))
+    } else {
+        list.new()
+    }
+    let mut path = clone(list.slice(prefix, 0, root.base))
+    walk(
+        t.pool,
+        root,
+        scoped fn(step: Step) -> bool {
+            if step.edge != 0 {
+                list.truncate(mut path, step.base)
+                list.push(mut path, t.pool[step.edge])
+            }
+            let start = step.node + 8
+            let len = label_of(step.head)
+            if len != 0 {
+                list.append(mut path, list.slice(t.pool, start, start + len))
+            }
+            let slot = value_of(step.head)
+            if slot != 0 {
+                if let Some(v) = t.values[slot - 1] {
+                    list.push(mut out, (clone(path), clone(v)))
+                }
+            }
+            true
+        },
+    )
     take out
 }
