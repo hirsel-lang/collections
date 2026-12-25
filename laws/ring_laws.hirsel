@@ -1,7 +1,3 @@
-fn lcg(seed: u64) -> u64 {
-    int.wrapping_add(int.wrapping_mul(seed, 6364136223846793005u64), 1442695040888963407u64)
-}
-
 fn check_opt_u64(got: Option[u64], want: Option[u64], msg: String) -> Result[(), String] {
     match got {
         Some(a) => match want {
@@ -173,13 +169,13 @@ fn agrees_with_model(r: ring.Ring[u64], cap: u64, model: List[u64]) -> Result[()
 fn run_ring_model(cap: u64, init_seed: u64, steps: u64) -> Result[(), String] {
     let mut r: ring.Ring[u64] = ring.with_capacity(cap)
     let mut model: List[u64] = list.new()
-    let mut seed = init_seed
+    let mut rng = std.rand.new(init_seed, 1)
     let mut next_val: u64 = 1
 
     agrees_with_model(r, cap, model)?
     for _ in 0u64 .. steps {
-        seed = lcg(seed)
-        let op = seed % 11
+        let word = std.rand.next(mut rng)
+        let op = word % 11
         let val = next_val
         next_val += 1
         if op <= 1 {

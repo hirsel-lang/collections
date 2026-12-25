@@ -1,7 +1,3 @@
-fn lcg(seed: u64) -> u64 {
-    int.wrapping_add(int.wrapping_mul(seed, 6364136223846793005u64), 1442695040888963407u64)
-}
-
 fn check_opt_u64(got: Option[u64], want: Option[u64], msg: String) -> Result[(), String] {
     match got {
         Some(a) => match want {
@@ -217,16 +213,16 @@ fn make_token(k: u64) -> String {
 pub fn differential_model_check_interner() -> Result[(), String] {
     let mut actual = intern.new()
     let mut model: List[String] = list.new()
-    let mut seed = 0x517cc1b727220a95u64
+    let mut rng = std.rand.new(0x517cc1b727220a95u64, 1)
 
     for _ in 0u64 .. 512 {
-        seed = lcg(seed)
-        let op = seed % 20
+        let word = std.rand.next(mut rng)
+        let op = word % 20
         if op == 0 {
             intern.clear(mut actual)
             list.clear(mut model)
         } else {
-            let key_num = (seed / 20) % 40
+            let key_num = (word / 20) % 40
             let token = make_token(key_num)
             if op <= 8 {
                 let got_id = intern.intern(mut actual, token)

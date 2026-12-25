@@ -1,7 +1,3 @@
-fn lcg(seed: u64) -> u64 {
-    int.wrapping_add(int.wrapping_mul(seed, 6364136223846793005u64), 1442695040888963407u64)
-}
-
 fn check_opt_u64(got: Option[u64], want: Option[u64], msg: String) -> Result[(), String] {
     match got {
         Some(a) => match want {
@@ -214,13 +210,13 @@ pub fn differential_model_check_bitset_and_set_ops() -> Result[(), String] {
     let mut b = bitset.with_bits(0)
     let mut ma: List[bool] = list.new()
     let mut mb: List[bool] = list.new()
-    let mut seed = 0xd1b54a32d192ed03u64
+    let mut rng = std.rand.new(0xd1b54a32d192ed03u64, 1)
 
     for step_idx in 0u64 .. 260 {
-        seed = lcg(seed)
-        let target_b = (seed & 1) == 1
-        let op = (seed >> 1) % 10
-        let arg = seed >> 5
+        let word = std.rand.next(mut rng)
+        let target_b = (word & 1) == 1
+        let op = (word >> 1) % 10
+        let arg = word >> 5
 
         if !target_b {
             let n = bitset.len(a)
