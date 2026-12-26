@@ -24,6 +24,32 @@ fn check_list_u64(got: List[u64], want: List[u64], msg: String) -> Result[(), St
 }
 
 @test
+pub fn empty_and_same_bits_across_word_and_lane_boundaries() -> Result[(), String] {
+    for n in 0u64 .. 322 {
+        let mut a = bitset.with_bits(n)
+        let mut b = bitset.with_bits(n + 192)
+        if !bitset.is_empty(a) || !bitset.same_bits(a, b) || !bitset.same_bits(b, a) {
+            return Error("zero padding changed the empty set")
+        }
+        for i in 0u64 .. bitset.len(b) {
+            bitset.set(mut b, i)
+            if bitset.is_empty(b) || bitset.same_bits(a, b) || bitset.same_bits(b, a) {
+                return Error("missed a single set bit")
+            }
+            if i < n {
+                bitset.set(mut a, i)
+                if bitset.is_empty(a) || !bitset.same_bits(a, b) || !bitset.same_bits(b, a) {
+                    return Error("zero padding changed a singleton set")
+                }
+                bitset.clear_bit(mut a, i)
+            }
+            bitset.clear_bit(mut b, i)
+        }
+    }
+    Ok(())
+}
+
+@test
 pub fn empty_and_word_boundary_bits() -> Result[(), String] {
     let zero = bitset.new()
     if bitset.len(zero) != 0 || !bitset.is_empty(zero) || bitset.count_ones(zero) != 0 {

@@ -190,7 +190,7 @@ pub fn values(pool: Interner) -> View[List[String]] in pool noalloc {
 
 /// Removes all interned strings, resetting the next assigned ID to `0`.
 pub fn clear(mut pool: Interner) {
-    list.clear(mut pool.words)
+    list.fill_slice(mut pool.words, 0, list.len(pool.words), 0u64)
     std.map.clear(mut pool.clashes)
     list.clear(mut pool.strings)
 }

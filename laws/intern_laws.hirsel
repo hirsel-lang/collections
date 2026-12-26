@@ -53,6 +53,41 @@ pub fn empty_interner_invariants() -> Result[(), String] {
     Ok(())
 }
 
+@test
+pub fn clear_and_refill_across_growth_boundaries() -> Result[(), String] {
+    let mut pool = intern.new()
+    intern.clear(mut pool)
+    let sizes: List[u64] = [0, 1, 10, 11, 20, 21, 641, 3, 0, 641, 1281]
+    for n in sizes {
+        for i in 0u64 .. n {
+            let key = "name \(n - i)"
+            if intern.intern(mut pool, key) != i {
+                return Error("refill did not assign dense IDs")
+            }
+        }
+        for i in 0u64 .. n {
+            let key = "name \(n - i)"
+            check_opt_u64(intern.lookup(pool, key), Some(i), "refill lookup")?
+            if intern.intern(mut pool, key) != i {
+                return Error("refill lost an existing ID")
+            }
+            check_opt_str(intern.resolve(pool, i), Some(key), "refill resolve")?
+        }
+        if intern.len(pool) != n || list.len(intern.values(pool)) != n {
+            return Error("refill length mismatch")
+        }
+        intern.clear(mut pool)
+        if !intern.is_empty(pool) || intern.len(pool) != 0 || list.len(intern.values(pool)) != 0 {
+            return Error("clear left live entries")
+        }
+        for i in 0u64 .. n {
+            check_opt_u64(intern.lookup(pool, "name \(n - i)"), None, "stale name")?
+            check_opt_str(intern.resolve(pool, i), None, "stale ID")?
+        }
+    }
+    Ok(())
+}
+
 // The strings and checks in this law are translated from src/interface/tests.rs of
 // https://github.com/Kixiron/lasso at revision 85aacda9a22798961b868af127bf5bcd00cff5e5, used
 // under its MIT licence:

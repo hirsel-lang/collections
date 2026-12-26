@@ -127,6 +127,13 @@ pub fn count_ones(s: BitSet) -> u64 noalloc {
 pub fn is_empty(s: BitSet) -> bool noalloc {
     let mut i: u64 = 0
     let n = list.len(s.words)
+    while i + LANES <= n {
+        let x: Simd[u64, 2] = list.lanes(s.words, i)
+        if simd.any(x) {
+            return false
+        }
+        i += LANES
+    }
     while i < n {
         if s.words[i] != 0 {
             return false
