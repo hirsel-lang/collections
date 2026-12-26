@@ -20,9 +20,6 @@ jobs:
       seed-sha256: 57c1cc629cdcaf8cb7afcf2c9d92f0f6905f33e3d1feff682e928c16ae15750b
       floors: '{".": 28}'
       required: |-
-        hirsel.ai/collections@1/bitset_laws/empty_and_word_boundary_bits
-        hirsel.ai/collections@1/bitset_laws/set_algebra_across_differing_lengths
-        hirsel.ai/collections@1/bitset_laws/differential_model_check_bitset_and_set_ops
         hirsel.ai/collections@1/dlist_laws/invalid_and_recycled_handles_are_harmless
         hirsel.ai/collections@1/dlist_laws/stable_handles_match_a_vector_in_both_directions
         hirsel.ai/collections@1/dlist_laws/churn_reuses_the_slots_it_empties

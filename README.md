@@ -24,12 +24,6 @@ structures for Hirsel packages, depending only on toolchain `std@1`.
   `Inserted | Replaced(V) | Evicted(key, value) | Rejected(key, value)`),
   `remove`, `pop_lru`, `contains`, `len`, `capacity`, `is_empty`, `is_full`,
   `clear`, `keys_mru`, and `keys_lru`.
-- **`bitset`** — Compact 64-bit word dense bitset (`BitSet`). Maintains the
-  zero-tail-bit invariant across resizes and differing lengths. Provides `new`,
-  `with_bits`, `len`, `resize`, `set`, `clear_bit`, `toggle`, `clear_all`,
-  `test`, `count_ones`, `is_empty`, `first_set`, `next_set_from`, `union`,
-  `intersect`, `difference`, `symmetric_difference`, `is_subset`,
-  `is_disjoint`, `same_bits`, and `to_indices`.
 - **`heap`** extends the toolchain's binary min-heap `heap.Heap[T]` for ordered
   values. Use core `heap.new`, `push`, `pop`, `peek` and `len` with the same queue.
   `collections.heap.from_list(take items)` uses Floyd heapification in O(n).
