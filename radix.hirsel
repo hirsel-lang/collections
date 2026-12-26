@@ -59,23 +59,47 @@ fn point(mut pool: Bytes, link: u64, node: u64) noalloc {
     list.set_word_le(mut pool, link, units)
 }
 
-// Up to eight bytes from `at`, with zeros past the end.
-fn chunk(b: Bytes, at: u64) -> u64 noalloc {
-    let n = list.len(b)
-    if n - at >= 8 {
-        return word(b, at)
+fn label_eq(pool: Bytes, at: u64, key: Bytes, from: u64, len: u64) -> bool noalloc {
+    if len == 1 {
+        return pool[at] == key[from]
     }
-    if n >= 8 && at < n {
-        return word(b, n - 8) >> ((at + 8 - n) * 8)
+    if len < 8 {
+        if len >= 4 {
+            let a0: u32 = list.word_le(pool, at)
+            let b0: u32 = list.word_le(key, from)
+            if a0 != b0 {
+                return false
+            }
+            let tail = int.wrapping_sub(len, 4)
+            let a1: u32 = list.word_le(pool, int.wrapping_add(at, tail))
+            let b1: u32 = list.word_le(key, int.wrapping_add(from, tail))
+            return a1 == b1
+        }
+        let a0: u16 = list.word_le(pool, at)
+        let b0: u16 = list.word_le(key, from)
+        if a0 != b0 {
+            return false
+        }
+        return len == 2 || pool[int.wrapping_add(at, 2)] == key[int.wrapping_add(from, 2)]
     }
-    let mut w = 0u64
-    let mut i = n
-    while i > at {
-        i -= 1
-        let byte: u64 = int.widen(b[i])
-        w = (w << 8) | byte
+    let mut i = 0u64
+    while int.wrapping_add(i, 16) <= len {
+        let a: Simd[u8, 16] = list.lanes(pool, int.wrapping_add(at, i))
+        let b: Simd[u8, 16] = list.lanes(key, int.wrapping_add(from, i))
+        if simd.bitmask(simd.eq(a, b)) != 0xffff {
+            return false
+        }
+        i = int.wrapping_add(i, 16)
     }
-    w
+    if i == len {
+        return true
+    }
+    if int.wrapping_add(i, 8) < len
+        && word(pool, int.wrapping_add(at, i)) != word(key, int.wrapping_add(from, i)) {
+        return false
+    }
+    let tail = int.wrapping_sub(len, 8)
+    word(pool, int.wrapping_add(at, tail)) == word(key, int.wrapping_add(from, tail))
 }
 
 // How many bytes of the `len` byte label at `at` match the key from `from`.
@@ -88,15 +112,42 @@ fn agree(pool: Bytes, at: u64, len: u64, key: Bytes, from: u64) -> u64 noalloc {
 }
 
 fn common(pool: Bytes, at: u64, len: u64, key: Bytes, from: u64) -> u64 noalloc {
-    let n = order.min(len, list.len(key) - from)
+    let rem = int.wrapping_sub(list.len(key), from)
+    let n = order.min(len, rem)
     let mut i = 0u64
-    while i < n {
-        let differ = word(pool, at + i) ^ chunk(key, from + i)
+    while int.wrapping_add(i, 16) <= n {
+        let a: Simd[u8, 16] = list.lanes(pool, int.wrapping_add(at, i))
+        let b: Simd[u8, 16] = list.lanes(key, int.wrapping_add(from, i))
+        let diff = simd.bitmask(simd.eq(a, b)) ^ 0xffff
+        if diff != 0 {
+            let off: u64 = int.widen(int.trailing_zeros(diff))
+            return int.wrapping_add(i, off)
+        }
+        i = int.wrapping_add(i, 16)
+    }
+    while int.wrapping_add(i, 8) <= n {
+        let differ = word(pool, int.wrapping_add(at, i)) ^ word(key, int.wrapping_add(from, i))
         if differ != 0 {
             let bits: u64 = int.widen(int.trailing_zeros(differ))
-            return order.min(n, i + (bits >> 3))
+            return int.wrapping_add(i, bits >> 3)
         }
-        i += 8
+        i = int.wrapping_add(i, 8)
+    }
+    if i < n {
+        if int.wrapping_sub(rem, i) >= 8 {
+            let differ = word(pool, int.wrapping_add(at, i)) ^ word(key, int.wrapping_add(from, i))
+            if differ != 0 {
+                let bits: u64 = int.widen(int.trailing_zeros(differ))
+                return order.min(n, int.wrapping_add(i, bits >> 3))
+            }
+            return n
+        }
+        while i < n {
+            if pool[int.wrapping_add(at, i)] != key[int.wrapping_add(from, i)] {
+                return i
+            }
+            i = int.wrapping_add(i, 1)
+        }
     }
     n
 }
@@ -104,22 +155,60 @@ fn common(pool: Bytes, at: u64, len: u64, key: Bytes, from: u64) -> u64 noalloc 
 // Where the reference to the child for `byte` is, or zero.
 fn child(pool: Bytes, node: u64, head: u64, byte: u8) -> u64 noalloc {
     let n = count_of(head)
-    let keys = node + 8 + label_of(head)
-    let wanted: u64 = int.widen(byte)
-    let every = wanted * 0x0101010101010101
-    let mut i = 0u64
-    while i < n {
-        let differ = word(pool, keys + i) ^ every
-        let hit = int.wrapping_sub(differ, 0x0101010101010101) & ~differ & 0x8080808080808080
-        if hit != 0 {
-            let bits: u64 = int.widen(int.trailing_zeros(hit))
-            let at = i + (bits >> 3)
-            if at < n {
-                return node + size_of(head) - 4 * at - 4
-            }
-            return 0
+    if n == 0 {
+        return 0
+    }
+    let keys = int.wrapping_add(int.wrapping_add(node, 8), label_of(head))
+    if n == 1 {
+        if pool[keys] == byte {
+            return int.wrapping_sub(int.wrapping_add(node, size_of(head)), 4)
         }
-        i += 8
+        return 0
+    }
+    if n <= 16 {
+        let block: Simd[u8, 16] = list.lanes(pool, keys)
+        let mask = simd.bitmask(simd.eq(block, simd.splat(byte)))
+        if mask != 0 {
+            let at: u64 = int.widen(int.trailing_zeros(mask))
+            if at < n {
+                return int.wrapping_sub(
+                    int.wrapping_add(node, size_of(head)),
+                    int.wrapping_add(at, 1) << 2,
+                )
+            }
+        }
+        return 0
+    }
+    if n == 256 {
+        let at: u64 = int.widen(byte)
+        return int.wrapping_sub(int.wrapping_add(node, size_of(head)), int.wrapping_add(at, 1) << 2)
+    }
+    let mut lo = 0u64
+    let mut span = n
+    while span > 32 {
+        let half = span >> 1
+        let next_lo = int.wrapping_add(lo, half)
+        lo = if pool[int.wrapping_add(keys, next_lo)] <= byte {
+            next_lo
+        } else {
+            lo
+        }
+        span = int.wrapping_sub(span, half)
+    }
+    let v: Simd[u8, 16] = simd.splat(byte)
+    let base = int.wrapping_add(keys, lo)
+    let b0: Simd[u8, 16] = list.lanes(pool, base)
+    let b1: Simd[u8, 16] = list.lanes(pool, int.wrapping_add(base, 16))
+    let mask = simd.bitmask(simd.eq(b0, v)) | (simd.bitmask(simd.eq(b1, v)) << 16)
+    if mask != 0 {
+        let off: u64 = int.widen(int.trailing_zeros(mask))
+        if off < span {
+            let at = int.wrapping_add(lo, off)
+            return int.wrapping_sub(
+                int.wrapping_add(node, size_of(head)),
+                int.wrapping_add(at, 1) << 2,
+            )
+        }
     }
     0
 }
@@ -160,6 +249,22 @@ fn alloc(mut pool: Bytes, need: u64) -> u64 {
     node
 }
 
+fn alloc_head(mut pool: Bytes, need: u64, extra: u64) -> (u64, u64) {
+    let units = round_up((need + 7) >> 3)
+    let free = free_list(units)
+    let mut node = target(pool, free)
+    if node == 0 {
+        node = list.len(pool) - 8
+        list.fill(mut pool, units * 8, 0u8)
+    } else {
+        let next = word(pool, node)
+        point(mut pool, free, next)
+    }
+    let head = (units << SIZE_BIT) | extra
+    list.set_word_le(mut pool, node, head)
+    (node, head)
+}
+
 fn release(mut pool: Bytes, node: u64) noalloc {
     let free = free_list(size_of(word(pool, node)) >> 3)
     let next = target(pool, free)
@@ -172,18 +277,23 @@ fn resize(mut pool: Bytes, link: u64, need: u64) -> u64 {
     let old = target(pool, link)
     let head = word(pool, old)
     let n = count_of(head)
-    let node = alloc(mut pool, need)
-    let size = word(pool, node)
+    let (node, next_head) = alloc_head(mut pool, need, head & ((1 << SIZE_BIT) - 1))
     list.copy_within(mut pool, old + 8, node + 8, label_of(head) + n)
-    list.copy_within(mut pool, old + size_of(head) - 4 * n, node + size_of(size) - 4 * n, 4 * n)
-    list.set_word_le(mut pool, node, size | (head & ((1 << SIZE_BIT) - 1)))
+    if n != 0 {
+        list.copy_within(
+            mut pool,
+            old + size_of(head) - (n << 2),
+            node + size_of(next_head) - (n << 2),
+            n << 2,
+        )
+    }
     point(mut pool, link, node)
     release(mut pool, old)
     node
 }
 
 pub fn new[V]() -> RadixTree[V] {
-    let mut pool: Bytes = []
+    let mut pool: Bytes = list.with_capacity(HEADS + 8 + 24)
     list.fill(mut pool, HEADS + 8, 0u8)
     let root = alloc(mut pool, 24)
     point(mut pool, 0, root)
@@ -205,76 +315,153 @@ fn store[V](mut t: RadixTree[V], take value: V) -> u64 {
 }
 
 // A node with `len` label bytes from the key and room for `n` children.
-fn record(mut pool: Bytes, key: Bytes, from: u64, len: u64, n: u64) -> u64 {
-    let node = alloc(mut pool, 8 + len + 5 * n)
-    let head = word(pool, node) | (len << LABEL_BIT) | (n << COUNT_BIT)
-    list.set_word_le(mut pool, node, head)
-    let mut i = 0u64
-    while i < len {
-        list.set_word_le(mut pool, node + 8 + i, chunk(key, from + i))
-        i += 8
+fn record(mut pool: Bytes, key: Bytes, from: u64, len: u64, n: u64, slot: u64) -> (u64, u64) {
+    let (
+        node,
+        head,
+    ) = alloc_head(mut pool, 8 + len + 5 * n, (len << LABEL_BIT) | (n << COUNT_BIT) | slot)
+    if len != 0 {
+        list.copy_from_slice(mut pool, node + 8, list.slice(key, from, from + len))
     }
-    node
+    (node, head)
 }
 
 // The nodes for the key from `from` on, built from the last one up.
 fn leaf(mut pool: Bytes, key: Bytes, from: u64, slot: u64) -> u64 {
     let end = list.len(key)
     let mut start = from + (((end - from) >> 8) << 8)
-    let mut node = record(mut pool, key, start, end - start, 0)
-    let head = word(pool, node) | slot
-    list.set_word_le(mut pool, node, head)
+    let (mut node, _) = record(mut pool, key, start, end - start, 0, slot)
     while start > from {
         start -= 256
-        let above = record(mut pool, key, start, LABEL_MAX, 1)
+        let (above, head) = record(mut pool, key, start, LABEL_MAX, 1, 0)
         pool[above + 8 + LABEL_MAX] = key[start + LABEL_MAX]
-        let end = above + size_of(word(pool, above))
-        point(mut pool, end - 4, node)
+        point(mut pool, above + size_of(head) - 4, node)
         node = above
     }
     node
 }
 
+fn insert_pos(pool: Bytes, keys: u64, n: u64, byte: u8) -> u64 noalloc {
+    if n == 0 || pool[int.wrapping_add(keys, int.wrapping_sub(n, 1))] < byte {
+        return n
+    }
+    let mut lo = 0u64
+    let mut span = int.wrapping_sub(n, 1)
+    while span > 1 {
+        let half = span >> 1
+        let next_lo = int.wrapping_add(lo, half)
+        lo = if pool[int.wrapping_add(keys, next_lo)] < byte {
+            next_lo
+        } else {
+            lo
+        }
+        span = int.wrapping_sub(span, half)
+    }
+    if span == 1 && pool[int.wrapping_add(keys, lo)] < byte {
+        lo = int.wrapping_add(lo, 1)
+    }
+    lo
+}
+
 fn attach(mut pool: Bytes, link: u64, byte: u8, kid: u64) {
-    let mut node = target(pool, link)
-    let mut head = word(pool, node)
+    let old = target(pool, link)
+    let head = word(pool, old)
     let n = count_of(head)
     let len = label_of(head)
     let need = 8 + len + 5 * (n + 1)
+    let old_keys = old + 8 + len
+    let i = insert_pos(pool, old_keys, n, byte)
     if need > size_of(head) {
-        node = resize(mut pool, link, need)
-        head = word(pool, node)
+        let next_extra = (head & ((1 << SIZE_BIT) - 1)) + (1 << COUNT_BIT)
+        let (node, next_head) = alloc_head(mut pool, need, next_extra)
+        let old_end = old + size_of(head)
+        let new_end = node + size_of(next_head)
+        if len + i != 0 {
+            list.copy_within(mut pool, old + 8, node + 8, len + i)
+        }
+        pool[node + 8 + len + i] = byte
+        if i < n {
+            list.copy_within(mut pool, old_keys + i, node + 8 + len + i + 1, n - i)
+        }
+        if i != 0 {
+            list.copy_within(mut pool, old_end - (i << 2), new_end - (i << 2), i << 2)
+        }
+        point(mut pool, new_end - ((i + 1) << 2), kid)
+        if i < n {
+            list.copy_within(mut pool, old_end - (n << 2), new_end - ((n + 1) << 2), (n - i) << 2)
+        }
+        point(mut pool, link, node)
+        release(mut pool, old)
+        return
     }
-    let keys = node + 8 + len
-    let end = node + size_of(head)
-    let mut i = n
-    while i > 0 && pool[keys + i - 1] > byte {
-        i -= 1
-    }
+    let end = old + size_of(head)
     if i < n {
-        list.copy_within(mut pool, keys + i, keys + i + 1, n - i)
-        list.copy_within(mut pool, end - 4 * n, end - 4 * n - 4, 4 * (n - i))
+        list.copy_within(mut pool, old_keys + i, old_keys + i + 1, n - i)
+        list.copy_within(mut pool, end - (n << 2), end - ((n + 1) << 2), (n - i) << 2)
     }
-    pool[keys + i] = byte
-    point(mut pool, end - 4 * i - 4, kid)
-    list.set_word_le(mut pool, node, head + (1 << COUNT_BIT))
+    pool[old_keys + i] = byte
+    point(mut pool, end - ((i + 1) << 2), kid)
+    list.set_word_le(mut pool, old, head + (1 << COUNT_BIT))
 }
 
 // Cut the label behind `link` after `same` bytes, leaving its old subtree intact.
-fn split(mut pool: Bytes, link: u64, same: u64) {
+fn split(mut pool: Bytes, link: u64, same: u64, slot: u64) {
     let low = target(pool, link)
     let head = word(pool, low)
     let cut = same + 1
-    let above = alloc(mut pool, 8 + cut + 4)
-    let size = word(pool, above)
+    let (
+        above,
+        above_head,
+    ) = alloc_head(mut pool, 8 + cut + 4, (same << LABEL_BIT) | (1 << COUNT_BIT) | slot)
     list.copy_within(mut pool, low + 8, above + 8, cut)
-    list.set_word_le(mut pool, above, size | (same << LABEL_BIT) | (1 << COUNT_BIT))
     let kept = label_of(head) - cut
     let n = count_of(head)
-    list.copy_within(mut pool, low + 8 + cut, low + 8, kept + n)
+    if kept + n != 0 {
+        list.copy_within(mut pool, low + 8 + cut, low + 8, kept + n)
+    }
     list.set_word_le(mut pool, low, head - (cut << LABEL_BIT))
-    let down = above + size_of(size) - 4
+    let down = above + size_of(above_head) - 4
     point(mut pool, down, low)
+    point(mut pool, link, above)
+    let need = 8 + kept + 5 * n
+    if round_up((need + 7) >> 3) * 8 < size_of(head) {
+        let _ = resize(mut pool, down, need)
+    }
+}
+
+fn split_attach(mut pool: Bytes, link: u64, same: u64, byte: u8, kid: u64) {
+    let low = target(pool, link)
+    let head = word(pool, low)
+    let cut = same + 1
+    let old_byte = pool[low + 8 + same]
+    let (
+        above,
+        above_head,
+    ) = alloc_head(mut pool, 8 + same + 10, (same << LABEL_BIT) | (2 << COUNT_BIT))
+    if same != 0 {
+        list.copy_within(mut pool, low + 8, above + 8, same)
+    }
+    let keys = above + 8 + same
+    let end = above + size_of(above_head)
+    let down = if byte < old_byte {
+        pool[keys] = byte
+        pool[keys + 1] = old_byte
+        point(mut pool, end - 4, kid)
+        point(mut pool, end - 8, low)
+        end - 8
+    } else {
+        pool[keys] = old_byte
+        pool[keys + 1] = byte
+        point(mut pool, end - 4, low)
+        point(mut pool, end - 8, kid)
+        end - 4
+    }
+    let kept = label_of(head) - cut
+    let n = count_of(head)
+    if kept + n != 0 {
+        list.copy_within(mut pool, low + 8 + cut, low + 8, kept + n)
+    }
+    list.set_word_le(mut pool, low, head - (cut << LABEL_BIT))
     point(mut pool, link, above)
     let need = 8 + kept + 5 * n
     if round_up((need + 7) >> 3) * 8 < size_of(head) {
@@ -284,54 +471,60 @@ fn split(mut pool: Bytes, link: u64, same: u64) {
 
 /// Insert a key or return its displaced value. The caller retains the key.
 pub fn insert[V](mut t: RadixTree[V], key: Bytes, take value: V) -> Option[V] {
+    let key_len = list.len(key)
     let mut link = 0u64
     let mut at = 0u64
     loop {
         let node = target(t.pool, link)
         let head = word(t.pool, node)
-        let same = agree(t.pool, node + 8, label_of(head), key, at)
+        let len = label_of(head)
+        let same = agree(t.pool, node + 8, len, key, at)
         at += same
-        if same < label_of(head) {
-            split(mut t.pool, link, same)
-            break
+        if same < len {
+            let slot = store(mut t, take value)
+            if at < key_len {
+                let kid = leaf(mut t.pool, key, at + 1, slot)
+                split_attach(mut t.pool, link, same, key[at], kid)
+            } else {
+                split(mut t.pool, link, same, slot)
+            }
+            return None
         }
-        if at == list.len(key) {
-            break
+        if at == key_len {
+            if value_of(head) != 0 {
+                return replace(mut t.values[value_of(head) - 1], Some(take value))
+            }
+            let slot = store(mut t, take value)
+            list.set_word_le(mut t.pool, node, head | slot)
+            return None
         }
         let next = child(t.pool, node, head, key[at])
         if next == 0 {
-            break
+            let slot = store(mut t, take value)
+            let kid = leaf(mut t.pool, key, at + 1, slot)
+            attach(mut t.pool, link, key[at], kid)
+            return None
         }
         link = next
         at += 1
     }
-    if at < list.len(key) {
-        let slot = store(mut t, take value)
-        let kid = leaf(mut t.pool, key, at + 1, slot)
-        attach(mut t.pool, link, key[at], kid)
-        return None
-    }
-    let node = target(t.pool, link)
-    let head = word(t.pool, node)
-    if value_of(head) != 0 {
-        return replace(mut t.values[value_of(head) - 1], Some(take value))
-    }
-    let slot = store(mut t, take value)
-    list.set_word_le(mut t.pool, node, head | slot)
-    None
 }
 
 fn find(pool: Bytes, key: Bytes) -> u64 noalloc {
+    let key_len = list.len(key)
     let mut node = target(pool, 0)
     let mut at = 0u64
     loop {
         let head = word(pool, node)
         let len = label_of(head)
-        if agree(pool, node + 8, len, key, at) < len {
-            return 0
+        if len != 0 {
+            if int.wrapping_sub(key_len, at) < len
+                || !label_eq(pool, int.wrapping_add(node, 8), key, at, len) {
+                return 0
+            }
+            at = int.wrapping_add(at, len)
         }
-        at += len
-        if at == list.len(key) {
+        if at == key_len {
             return value_of(head)
         }
         let next = child(pool, node, head, key[at])
@@ -339,7 +532,7 @@ fn find(pool: Bytes, key: Bytes) -> u64 noalloc {
             return 0
         }
         node = target(pool, next)
-        at += 1
+        at = int.wrapping_add(at, 1)
     }
 }
 
@@ -348,7 +541,7 @@ pub fn get[V](t: RadixTree[V], key: Bytes) -> Option[View[V]] in t {
     if slot == 0 {
         return None
     }
-    match t.values[slot - 1] {
+    match t.values[int.wrapping_sub(slot, 1)] {
         Some(v) => Some(v),
         None => None,
     }
@@ -356,6 +549,7 @@ pub fn get[V](t: RadixTree[V], key: Bytes) -> Option[View[V]] in t {
 
 /// Byte length and value of the longest stored prefix, including the empty key.
 pub fn longest_prefix[V: shareable](t: RadixTree[V], key: Bytes) -> Option[(u64, V)] {
+    let key_len = list.len(key)
     let mut node = target(t.pool, 0)
     let mut at = 0u64
     let mut best = 0u64
@@ -363,15 +557,18 @@ pub fn longest_prefix[V: shareable](t: RadixTree[V], key: Bytes) -> Option[(u64,
     loop {
         let head = word(t.pool, node)
         let len = label_of(head)
-        if agree(t.pool, node + 8, len, key, at) < len {
-            break
+        if len != 0 {
+            if int.wrapping_sub(key_len, at) < len
+                || !label_eq(t.pool, int.wrapping_add(node, 8), key, at, len) {
+                break
+            }
+            at = int.wrapping_add(at, len)
         }
-        at += len
         if value_of(head) != 0 {
             slot = value_of(head)
             best = at
         }
-        if at == list.len(key) {
+        if at == key_len {
             break
         }
         let next = child(t.pool, node, head, key[at])
@@ -379,12 +576,12 @@ pub fn longest_prefix[V: shareable](t: RadixTree[V], key: Bytes) -> Option[(u64,
             break
         }
         node = target(t.pool, next)
-        at += 1
+        at = int.wrapping_add(at, 1)
     }
     if slot == 0 {
         return None
     }
-    let Some(v) = t.values[slot - 1] else {
+    let Some(v) = t.values[int.wrapping_sub(slot, 1)] else {
         return None
     }
     Some((best, clone(v)))
@@ -396,9 +593,12 @@ fn detach(mut pool: Bytes, link: u64, gone: u64) noalloc {
     let keys = node + 8 + label_of(head)
     let end = node + size_of(head)
     let n = count_of(head)
-    let i = (end - gone) / 4 - 1
-    list.copy_within(mut pool, keys + i + 1, keys + i, n - i - 1)
-    list.copy_within(mut pool, end - 4 * n, end - 4 * n + 4, 4 * (n - i - 1))
+    let i = ((end - gone) >> 2) - 1
+    let rem = n - i - 1
+    if rem != 0 {
+        list.copy_within(mut pool, keys + i + 1, keys + i, rem)
+        list.copy_within(mut pool, end - (n << 2), end - (n << 2) + 4, rem << 2)
+    }
     list.set_word_le(mut pool, node, head - (1 << COUNT_BIT))
 }
 
@@ -433,6 +633,7 @@ fn join(mut pool: Bytes, link: u64) {
 
 /// Remove only the exact key, preserving ancestors and descendants.
 pub fn remove[V](mut t: RadixTree[V], key: Bytes) -> Option[V] {
+    let key_len = list.len(key)
     let mut link = 0u64
     let mut at = 0u64
     // The last node above the key that stays without it, and its way down.
@@ -443,11 +644,14 @@ pub fn remove[V](mut t: RadixTree[V], key: Bytes) -> Option[V] {
         let node = target(t.pool, link)
         head = word(t.pool, node)
         let len = label_of(head)
-        if agree(t.pool, node + 8, len, key, at) < len {
-            return None
+        if len != 0 {
+            if int.wrapping_sub(key_len, at) < len
+                || !label_eq(t.pool, int.wrapping_add(node, 8), key, at, len) {
+                return None
+            }
+            at = int.wrapping_add(at, len)
         }
-        at += len
-        if at == list.len(key) {
+        if at == key_len {
             break
         }
         let next = child(t.pool, node, head, key[at])
@@ -459,7 +663,7 @@ pub fn remove[V](mut t: RadixTree[V], key: Bytes) -> Option[V] {
             down = next
         }
         link = next
-        at += 1
+        at = int.wrapping_add(at, 1)
     }
     let slot = value_of(head)
     if slot == 0 {
@@ -492,66 +696,84 @@ type Step {
     node: u64,
     head: u64,
     base: u64,
-    edge: u64,
 }
 
 fn prefix_root(pool: Bytes, prefix: Bytes) -> Option[Step] noalloc {
+    let prefix_len = list.len(prefix)
     let mut node = target(pool, 0)
     let mut at = 0u64
     loop {
         let head = word(pool, node)
         let len = label_of(head)
-        let same = agree(pool, node + 8, len, prefix, at)
-        if at + same == list.len(prefix) {
-            return Some(Step(node, head, base: at, edge: 0))
+        let same = agree(pool, int.wrapping_add(node, 8), len, prefix, at)
+        if int.wrapping_add(at, same) == prefix_len {
+            return Some(Step(node, head, base: at))
         }
         if same < len {
             return None
         }
-        at += len
+        at = int.wrapping_add(at, len)
         let next = child(pool, node, head, prefix[at])
         if next == 0 {
             return None
         }
         node = target(pool, next)
-        at += 1
+        at = int.wrapping_add(at, 1)
     }
 }
 
-fn walk(pool: Bytes, root: Step, visit: scoped fn(Step) -> bool) {
-    if !visit(root) || count_of(root.head) == 0 {
-        return
+fn subtree_count(pool: Bytes, root_node: u64, root_head: u64) -> u64 {
+    let mut count: u64 = if (root_head & 0xffffffff) != 0 {
+        1
+    } else {
+        0
     }
-    let mut open: List[(u64, u64, u64)] = []
-    let mut node = root.node
-    let mut head = root.head
-    let mut base = root.base + label_of(head)
-    let mut i = 0u64
+    let mut cnt = (root_head >> COUNT_BIT) & 0x1ff
+    if cnt == 0 {
+        return count
+    }
+    let mut stack_link: Inline[u64, 16] = [0u64; 16]
+    let mut stack_cnt: Inline[u64, 16] = [0u64; 16]
+    let mut sp = 0u64
+    let mut spill: List[(u64, u64)] = []
+    let mut link = int.wrapping_add(root_node, (root_head >> SIZE_BIT) << 3)
     loop {
-        if i == count_of(head) {
-            let Some((above, next, depth)) = list.pop(mut open) else {
-                return
+        if cnt == 0 {
+            if sp == 16 && !list.is_empty(spill) {
+                if let Some((above_link, above_cnt)) = list.pop(mut spill) {
+                    link = above_link
+                    cnt = above_cnt
+                }
+            } else if sp != 0 {
+                sp = int.wrapping_sub(sp, 1)
+                link = stack_link[sp]
+                cnt = stack_cnt[sp]
+            } else {
+                return count
             }
-            node = above
-            head = word(pool, node)
-            i = next
-            base = depth
         }
-        let edge = node + 8 + label_of(head) + i
-        let kid = target(pool, node + size_of(head) - 4 * i - 4)
-        let below = word(pool, kid)
-        if !visit(Step(node: kid, head: below, base, edge)) {
-            return
+        link = int.wrapping_sub(link, 4)
+        cnt = int.wrapping_sub(cnt, 1)
+        let units: u32 = list.word_le(pool, link)
+        let wide: u64 = int.widen(units)
+        let kid = wide << 3
+        let below: u64 = list.word_le(pool, kid)
+        if (below & 0xffffffff) != 0 {
+            count = int.wrapping_add(count, 1)
         }
-        i += 1
-        if count_of(below) != 0 {
-            if i < count_of(head) {
-                list.push(mut open, (node, i, base))
+        let sub = (below >> COUNT_BIT) & 0x1ff
+        if sub != 0 {
+            if cnt != 0 {
+                if sp < 16 {
+                    stack_link[sp] = link
+                    stack_cnt[sp] = cnt
+                    sp = int.wrapping_add(sp, 1)
+                } else {
+                    list.push(mut spill, (link, cnt))
+                }
             }
-            node = kid
-            head = below
-            i = 0
-            base += 1 + label_of(head)
+            link = int.wrapping_add(kid, (below >> SIZE_BIT) << 3)
+            cnt = sub
         }
     }
 }
@@ -564,18 +786,7 @@ pub fn prefix_count[V](t: RadixTree[V], prefix: Bytes) -> u64 {
     let Some(root) = prefix_root(t.pool, prefix) else {
         return 0
     }
-    let mut count = 0u64
-    walk(
-        t.pool,
-        root,
-        scoped fn(step: Step) -> bool {
-            if value_of(step.head) != 0 {
-                count += 1
-            }
-            true
-        },
-    )
-    count
+    subtree_count(t.pool, root.node, root.head)
 }
 
 /// Lend up to limit values in unsigned key order without building keys.
@@ -593,21 +804,69 @@ pub fn prefix_values[V](
         return 0
     }
     let mut count = 0u64
-    walk(
-        t.pool,
-        root,
-        scoped fn(step: Step) -> bool {
-            let slot = value_of(step.head)
-            if slot != 0 {
-                if let Some(v) = t.values[slot - 1] {
-                    count += 1
-                    return visit(v) && count < limit
+    let root_slot = value_of(root.head)
+    if root_slot != 0 {
+        if let Some(v) = t.values[int.wrapping_sub(root_slot, 1)] {
+            count = int.wrapping_add(count, 1)
+            if !visit(v) || count >= limit {
+                return count
+            }
+        }
+    }
+    let mut cnt = count_of(root.head)
+    if cnt == 0 {
+        return count
+    }
+    let mut stack_link: Inline[u64, 16] = [0u64; 16]
+    let mut stack_cnt: Inline[u64, 16] = [0u64; 16]
+    let mut sp = 0u64
+    let mut spill: List[(u64, u64)] = []
+    let mut link = int.wrapping_add(root.node, size_of(root.head))
+    loop {
+        if cnt == 0 {
+            if sp == 16 && !list.is_empty(spill) {
+                if let Some((above_link, above_cnt)) = list.pop(mut spill) {
+                    link = above_link
+                    cnt = above_cnt
+                }
+            } else if sp != 0 {
+                sp = int.wrapping_sub(sp, 1)
+                link = stack_link[sp]
+                cnt = stack_cnt[sp]
+            } else {
+                return count
+            }
+        }
+        link = int.wrapping_sub(link, 4)
+        cnt = int.wrapping_sub(cnt, 1)
+        let units: u32 = list.word_le(t.pool, link)
+        let wide: u64 = int.widen(units)
+        let kid = wide << 3
+        let below: u64 = list.word_le(t.pool, kid)
+        let slot = below & 0xffffffff
+        if slot != 0 {
+            if let Some(v) = t.values[int.wrapping_sub(slot, 1)] {
+                count = int.wrapping_add(count, 1)
+                if !visit(v) || count >= limit {
+                    return count
                 }
             }
-            true
-        },
-    )
-    count
+        }
+        let sub = (below >> COUNT_BIT) & 0x1ff
+        if sub != 0 {
+            if cnt != 0 {
+                if sp < 16 {
+                    stack_link[sp] = link
+                    stack_cnt[sp] = cnt
+                    sp = int.wrapping_add(sp, 1)
+                } else {
+                    list.push(mut spill, (link, cnt))
+                }
+            }
+            link = int.wrapping_add(kid, (below >> SIZE_BIT) << 3)
+            cnt = sub
+        }
+    }
 }
 
 /// Owned entries in unsigned byte order. A prefix can end inside an edge.
@@ -615,33 +874,143 @@ pub fn prefix_scan[V: shareable](t: RadixTree[V], prefix: Bytes) -> List[(Bytes,
     let Some(root) = prefix_root(t.pool, prefix) else {
         return []
     }
-    let mut out: List[(Bytes, V)] = if list.len(prefix) == 0 {
-        list.with_capacity(len(t))
-    } else {
-        list.new()
+    let root_cnt = count_of(root.head)
+    let root_len = label_of(root.head)
+    let root_slot = value_of(root.head)
+    if root_cnt == 0 {
+        if root_slot == 0 {
+            return []
+        }
+        if let Some(v) = t.values[int.wrapping_sub(root_slot, 1)] {
+            let mut key: Bytes = list.with_capacity(int.wrapping_add(root.base, root_len))
+            if root.base != 0 {
+                let _ = list.append_within(mut key, list.slice(prefix, 0, root.base))
+            }
+            if root_len != 0 {
+                let start = int.wrapping_add(root.node, 8)
+                let _ = list.append_within(
+                    mut key,
+                    list.slice(t.pool, start, int.wrapping_add(start, root_len)),
+                )
+            }
+            let mut out: List[(Bytes, V)] = list.with_capacity(1)
+            list.push(mut out, (take key, clone(v)))
+            return take out
+        }
+        return []
     }
-    let mut path = clone(list.slice(prefix, 0, root.base))
-    walk(
-        t.pool,
-        root,
-        scoped fn(step: Step) -> bool {
-            if step.edge != 0 {
-                list.truncate(mut path, step.base)
-                list.push(mut path, t.pool[step.edge])
+    let cap = if list.len(prefix) == 0 {
+        len(t)
+    } else if root_slot != 0 {
+        int.wrapping_add(root_cnt, 1)
+    } else {
+        root_cnt
+    }
+    let mut out: List[(Bytes, V)] = list.with_capacity(cap)
+    let mut path: Bytes = list
+        .with_capacity(int.wrapping_add(int.wrapping_add(root.base, root_len), 64))
+    if root.base != 0 {
+        let _ = list.append_within(mut path, list.slice(prefix, 0, root.base))
+    }
+    if root_len != 0 {
+        let start = int.wrapping_add(root.node, 8)
+        let _ = list.append_within(
+            mut path,
+            list.slice(t.pool, start, int.wrapping_add(start, root_len)),
+        )
+    }
+    if root_slot != 0 {
+        if let Some(v) = t.values[int.wrapping_sub(root_slot, 1)] {
+            list.push(mut out, (clone(path), clone(v)))
+        }
+    }
+    let mut stack_keys: Inline[u64, 16] = [0u64; 16]
+    let mut stack_link: Inline[u64, 16] = [0u64; 16]
+    let mut stack_cnt: Inline[u64, 16] = [0u64; 16]
+    let mut stack_base: Inline[u64, 16] = [0u64; 16]
+    let mut sp = 0u64
+    let mut spill: List[(u64, u64, u64, u64)] = []
+    let mut base = list.len(path)
+    let mut keys = int.wrapping_add(int.wrapping_add(root.node, 8), root_len)
+    let mut link = int.wrapping_add(root.node, size_of(root.head))
+    let mut cnt = root_cnt
+    loop {
+        if cnt == 0 {
+            if sp == 16 && !list.is_empty(spill) {
+                if let Some((ak, al, ac, ab)) = list.pop(mut spill) {
+                    keys = ak
+                    link = al
+                    cnt = ac
+                    base = ab
+                    list.truncate(mut path, base)
+                }
+            } else if sp != 0 {
+                sp = int.wrapping_sub(sp, 1)
+                keys = stack_keys[sp]
+                link = stack_link[sp]
+                cnt = stack_cnt[sp]
+                base = stack_base[sp]
+                list.truncate(mut path, base)
+            } else {
+                return take out
             }
-            let start = step.node + 8
-            let len = label_of(step.head)
-            if len != 0 {
-                list.append(mut path, list.slice(t.pool, start, start + len))
-            }
-            let slot = value_of(step.head)
+        }
+        let edge_byte = t.pool[keys]
+        keys = int.wrapping_add(keys, 1)
+        link = int.wrapping_sub(link, 4)
+        cnt = int.wrapping_sub(cnt, 1)
+        let units: u32 = list.word_le(t.pool, link)
+        let wide: u64 = int.widen(units)
+        let kid = wide << 3
+        let below: u64 = list.word_le(t.pool, kid)
+        let sub = (below >> COUNT_BIT) & 0x1ff
+        let klen = (below >> LABEL_BIT) & 0xff
+        let slot = below & 0xffffffff
+        if sub == 0 {
             if slot != 0 {
-                if let Some(v) = t.values[slot - 1] {
+                if let Some(v) = t.values[int.wrapping_sub(slot, 1)] {
+                    let mut key: Bytes = list
+                        .with_capacity(int.wrapping_add(int.wrapping_add(base, 1), klen))
+                    if base != 0 {
+                        let _ = list.append_within(mut key, path)
+                    }
+                    let _ = list.push_within(mut key, edge_byte)
+                    if klen != 0 {
+                        let start = int.wrapping_add(kid, 8)
+                        let _ = list.append_within(
+                            mut key,
+                            list.slice(t.pool, start, int.wrapping_add(start, klen)),
+                        )
+                    }
+                    list.push(mut out, (take key, clone(v)))
+                }
+            }
+        } else {
+            list.push(mut path, edge_byte)
+            if klen != 0 {
+                let start = int.wrapping_add(kid, 8)
+                list.append(mut path, list.slice(t.pool, start, int.wrapping_add(start, klen)))
+            }
+            if slot != 0 {
+                if let Some(v) = t.values[int.wrapping_sub(slot, 1)] {
                     list.push(mut out, (clone(path), clone(v)))
                 }
             }
-            true
-        },
-    )
-    take out
+            if cnt != 0 {
+                if sp < 16 {
+                    stack_keys[sp] = keys
+                    stack_link[sp] = link
+                    stack_cnt[sp] = cnt
+                    stack_base[sp] = base
+                    sp = int.wrapping_add(sp, 1)
+                } else {
+                    list.push(mut spill, (keys, link, cnt, base))
+                }
+            }
+            base = list.len(path)
+            keys = int.wrapping_add(int.wrapping_add(kid, 8), klen)
+            link = int.wrapping_add(kid, (below >> SIZE_BIT) << 3)
+            cnt = sub
+        }
+    }
 }
