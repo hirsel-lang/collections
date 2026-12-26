@@ -169,6 +169,15 @@ pub fn peek_back[T](r: Ring[T]) -> Option[View[T]] in r noalloc {
     get(r, int.wrapping_sub(r.count, 1))
 }
 
+fn first_span[T](r: Ring[T]) -> u64 noalloc {
+    let room = int.wrapping_sub(list.len(r.slots), r.head)
+    if r.count < room {
+        r.count
+    } else {
+        room
+    }
+}
+
 /// Drops all elements in front-to-back order while preserving the fixed capacity.
 pub fn clear[T](mut r: Ring[T]) {
     let cap = list.len(r.slots)
@@ -184,16 +193,22 @@ pub fn clear[T](mut r: Ring[T]) {
 
 /// Materializes all elements as a `List[T]` in front-to-back logical order (cloning each element).
 pub fn to_list[T: shareable](r: Ring[T]) -> List[T] {
-    let cap = list.len(r.slots)
+    if r.count == 0 {
+        return list.new()
+    }
+    let first = first_span(r)
     let mut out: List[T] = list.with_capacity(r.count)
-    let mut i: u64 = 0
-    while i < r.count {
-        let idx = ring_slot(r.head, i, cap)
+    for idx in r.head .. int.wrapping_add(r.head, first) {
         if let Some(v) = r.slots[idx] {
             let item: T = clone(v)
             list.push(mut out, take item)
         }
-        i += 1
+    }
+    for idx in 0u64 .. int.wrapping_sub(r.count, first) {
+        if let Some(v) = r.slots[idx] {
+            let item: T = clone(v)
+            list.push(mut out, take item)
+        }
     }
     take out
 }
