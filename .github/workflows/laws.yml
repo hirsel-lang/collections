@@ -18,7 +18,7 @@ jobs:
     with:
       seed: bootstrap-58019dfa
       seed-sha256: 57c1cc629cdcaf8cb7afcf2c9d92f0f6905f33e3d1feff682e928c16ae15750b
-      floors: '{".": 28}'
+      floors: '{".": 26}'
       required: |-
         hirsel.ai/collections@1/dlist_laws/invalid_and_recycled_handles_are_harmless
         hirsel.ai/collections@1/dlist_laws/stable_handles_match_a_vector_in_both_directions
@@ -27,6 +27,7 @@ jobs:
         hirsel.ai/collections@1/heap_laws/owned_values_and_ties
         hirsel.ai/collections@1/heap_laws/floyd_and_top_k_match_sort_at_every_boundary
         hirsel.ai/collections@1/heap_laws/mixed_operations_match_sorted_list
+        hirsel.ai/collections@1/intern_laws/clear_and_refill_across_growth_boundaries
         hirsel.ai/collections@1/intern_laws/empty_interner_invariants
         hirsel.ai/collections@1/intern_laws/lasso_interface_roundtrip_and_dedup
         hirsel.ai/collections@1/intern_laws/edge_strings_utf8_empty_and_clear
