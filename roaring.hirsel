@@ -224,13 +224,35 @@ fn packed_rows() -> Inline[u8, 4096] {
     rows
 }
 
-// The first position at or after `from` whose value is at least x: doubling steps, halving steps,
-// then the block that holds it.
+// The first position at or after `from` whose value is at least x. It is most often in the first
+// block.
 fn seek(xs: List[u16], from: u64, x: u64) -> u64 noalloc {
-    let n = list.len(xs)
     if x > 65535 {
-        return n
+        return list.len(xs)
     }
+    if from + 8 > list.len(xs) {
+        return walk(xs, from, x)
+    }
+    let limit: Simd[u16, 8] = simd.splat(int.truncate(x))
+    let over = simd.saturating_sub(limit, list.lanes(xs, from))
+    let reached = simd.bitmask(simd.eq(over, simd.splat(0)))
+    if reached != 0 {
+        return from + int.widen(int.trailing_zeros(reached))
+    }
+    gallop(xs, from + 8, x)
+}
+
+fn walk(xs: List[u16], from: u64, x: u64) -> u64 noalloc {
+    let mut at = from
+    while at < list.len(xs) && int.widen(xs[at]) < x {
+        at += 1
+    }
+    at
+}
+
+// Doubling steps, halving steps, then the block that holds x.
+fn gallop(xs: List[u16], from: u64, x: u64) -> u64 noalloc {
+    let n = list.len(xs)
     let mut at = from
     let mut step = 8u64
     while at + step <= n && int.widen(xs[at + step - 1]) < x {
@@ -243,16 +265,13 @@ fn seek(xs: List[u16], from: u64, x: u64) -> u64 noalloc {
             at += step
         }
     }
-    if at + 8 <= n {
-        let limit: Simd[u16, 8] = simd.splat(int.truncate(x))
-        let over = simd.saturating_sub(limit, list.lanes(xs, at))
-        let reached = simd.bitmask(simd.eq(over, simd.splat(0)))
-        return at + int.widen(int.trailing_zeros(reached | 256))
+    if at + 8 > n {
+        return walk(xs, at, x)
     }
-    while at < n && int.widen(xs[at]) < x {
-        at += 1
-    }
-    at
+    let limit: Simd[u16, 8] = simd.splat(int.truncate(x))
+    let over = simd.saturating_sub(limit, list.lanes(xs, at))
+    let reached = simd.bitmask(simd.eq(over, simd.splat(0)))
+    at + int.widen(int.trailing_zeros(reached | 256))
 }
 
 // Copies the values less than x from position `from` on to `to`, and returns the position after them.
