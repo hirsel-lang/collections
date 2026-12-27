@@ -1,7 +1,7 @@
 //! Roaring-style compressed sets of u32 values.
 //!
 //! Values are partitioned by their high 16 bits. Each chunk uses a sorted array,
-//! a 65536-bit bitmap, or inclusive runs, whichever is smallest for the chunk.
+//! a 65536-bit bitmap, or inclusive runs after run optimization.
 //! Use `std.bitset` for dense bounded domains. Use `Roaring` when values are
 //! sparse, clustered, or have long runs and the domain is not known in advance.
 
@@ -266,49 +266,61 @@ pub fn to_list(s: Roaring) -> List[u32] {
 
 type Op: key = Union | Intersection | Difference | Xor
 
+fn select_values(left: List[u16], right: List[u16], member: bool) -> List[u16] {
+    let n = list.len(left)
+    let mut out: List[u16] = list.with_capacity(n)
+    list.fill(mut out, n, 0u16)
+    let mut used = 0u64
+    let mut j = 0u64
+    for x in left {
+        while j < list.len(right) && right[j] < x {
+            j += 1
+        }
+        if (j < list.len(right) && right[j] == x) == member {
+            out[used] = x
+            used += 1
+        }
+    }
+    list.truncate(mut out, used)
+    take out
+}
+
 fn merge_values(left: List[u16], right: List[u16], mode: Op) -> List[u16] {
-    let both = mode == Union || mode == Intersection
-    let only_a = mode != Intersection
-    let only_b = mode == Union || mode == Xor
     let na = list.len(left)
     let nb = list.len(right)
-    let bound = if only_b {
-        na + nb
-    } else if only_a {
-        na
-    } else {
-        order.min(na, nb)
+    if mode == Intersection && na > nb {
+        return select_values(right, left, true)
     }
-    let mut out: List[u16] = list.with_capacity(bound)
+    if mode == Intersection || mode == Difference {
+        return select_values(left, right, mode == Intersection)
+    }
+    let mut out: List[u16] = list.with_capacity(na + nb)
+    list.fill(mut out, na + nb, 0u16)
+    let mut used = 0u64
     let mut a = 0u64
     let mut b = 0u64
     while a < na && b < nb {
         let x = left[a]
         let y = right[b]
         if x < y {
-            if only_a {
-                list.push(mut out, x)
-            }
+            out[used] = x
             a += 1
         } else if y < x {
-            if only_b {
-                list.push(mut out, y)
-            }
+            out[used] = y
             b += 1
         } else {
-            if both {
-                list.push(mut out, x)
-            }
             a += 1
             b += 1
+            if mode == Xor {
+                continue
+            }
+            out[used] = x
         }
+        used += 1
     }
-    if only_a {
-        list.append(mut out, list.slice(left, a, na))
-    }
-    if only_b {
-        list.append(mut out, list.slice(right, b, nb))
-    }
+    list.truncate(mut out, used)
+    list.append(mut out, list.slice(left, a, na))
+    list.append(mut out, list.slice(right, b, nb))
     take out
 }
 
@@ -326,20 +338,16 @@ fn add_bits(mut out: Roaring, key: u16, take bits: List[u64], n: u64) {
     }
 }
 
-fn bit_op(x: u64, y: u64, mode: Op) -> u64 noalloc {
-    match mode {
-        Union => x | y,
-        Intersection => x & y,
-        Difference => x & ~y,
-        Xor => x ^ y,
-    }
-}
-
 fn two_bitmaps(mut out: Roaring, key: u16, a: List[u64], b: List[u64], mode: Op) {
     let mut words: List[u64] = list.with_capacity(1024)
     let mut n = 0u64
     for i in 0u64 .. 1024 {
-        let word = bit_op(a[i], b[i], mode)
+        let word = match mode {
+            Union => a[i] | b[i],
+            Intersection => a[i] & b[i],
+            Difference => a[i] & ~b[i],
+            Xor => a[i] ^ b[i],
+        }
         n += int.widen(int.count_ones(word))
         list.push(mut words, word)
     }
@@ -369,19 +377,27 @@ fn array_bitmap(
         return
     }
     let mut words = clone(bits)
-    let mut n = size
+    let mut common = 0u64
     for x in xs {
         let at: u64 = int.widen(x)
         let i = at >> 6
         let mask = 1u64 << (at & 63)
         let old = words[i]
-        let next = bit_op(old, mask, mode)
-        words[i] = next
-        if next > old {
-            n += 1
-        } else if next < old {
-            n -= 1
+        common += (old >> (at & 63)) & 1
+        words[i] = if mode == Union {
+            old | mask
+        } else if mode == Difference {
+            old & ~mask
+        } else {
+            old ^ mask
         }
+    }
+    let n = if mode == Union {
+        size + list.len(xs) - common
+    } else if mode == Difference {
+        size - common
+    } else {
+        size + list.len(xs) - 2 * common
     }
     add_bits(mut out, key, take words, n)
 }
@@ -409,18 +425,6 @@ fn run_bits(runs: Runs) -> List[u64] {
     take words
 }
 
-fn boundary(xs: Runs, i: u64) -> u64 noalloc {
-    if i >> 1 == list.len(xs) {
-        return 65537
-    }
-    let (a, b) = xs[i >> 1]
-    if i & 1 == 0 {
-        int.widen(a)
-    } else {
-        int.widen(b) + 1
-    }
-}
-
 fn two_runs(mut out: Roaring, key: u16, a: Runs, b: Runs, mode: Op) {
     let mut ranges: Runs = list.with_capacity(list.len(a) + list.len(b))
     let mut i = 0u64
@@ -428,19 +432,42 @@ fn two_runs(mut out: Roaring, key: u16, a: Runs, b: Runs, mode: Op) {
     let mut start = 0u64
     let mut open = false
     let mut n = 0u64
-    let mut x = boundary(a, i)
-    let mut y = boundary(b, j)
+    let mut x: u64 = int.widen(a[0].0)
+    let mut y: u64 = int.widen(b[0].0)
+    // Odd boundary indices are inside. Process coincident ends and starts together.
     while x <= 65536 || y <= 65536 {
-        let at = order.min(x, y)
+        let at = if x < y {
+            x
+        } else {
+            y
+        }
         while at == x {
             i += 1
-            x = boundary(a, i)
+            x = if i >> 1 == list.len(a) {
+                65537
+            } else if i & 1 == 0 {
+                int.widen(a[i >> 1].0)
+            } else {
+                int.widen(a[i >> 1].1) + 1
+            }
         }
         while at == y {
             j += 1
-            y = boundary(b, j)
+            y = if j >> 1 == list.len(b) {
+                65537
+            } else if j & 1 == 0 {
+                int.widen(b[j >> 1].0)
+            } else {
+                int.widen(b[j >> 1].1) + 1
+            }
         }
-        let inside = bit_op(i, j, mode) & 1 != 0
+        let state = match mode {
+            Union => i | j,
+            Intersection => i & j,
+            Difference => i & ~j,
+            Xor => i ^ j,
+        }
+        let inside = state & 1 != 0
         if open != inside {
             if open {
                 list.push(mut ranges, (int.truncate(start), int.truncate(at - 1)))
