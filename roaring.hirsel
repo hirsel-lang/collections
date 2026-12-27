@@ -432,11 +432,11 @@ fn two_runs(mut out: Roaring, key: u16, a: Runs, b: Runs, mode: Op) {
     let mut y = boundary(b, j)
     while x <= 65536 || y <= 65536 {
         let at = order.min(x, y)
-        if at == x {
+        while at == x {
             i += 1
             x = boundary(a, i)
         }
-        if at == y {
+        while at == y {
             j += 1
             y = boundary(b, j)
         }

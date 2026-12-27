@@ -3,6 +3,16 @@ fn shape(kind: u64, shift: u32) -> List[u32] {
     if kind == 0 {
         return take xs
     }
+    if kind == 4 {
+        for base in [0u32, 65536u32, 0xffff0000u32] {
+            for i in 0u32 .. 2048 {
+                let x = base + shift + i * 5
+                list.push(mut xs, x)
+                list.push(mut xs, x + 1)
+            }
+        }
+        return take xs
+    }
     let step = if kind == 1 {
         997u32
     } else if kind == 2 {
@@ -50,8 +60,8 @@ fn check(set: roaring.Roaring, model: List[u32]) {
 
 @test
 fn sorted_model_covers_container_shapes_and_boundary() -> Result[(), String] {
-    for l in 0u64 .. 4 {
-        for r in 0u64 .. 4 {
+    for l in 0u64 .. 5 {
+        for r in 0u64 .. 5 {
             let a = shape(l, 0)
             let b = shape(r, 3)
             let mut left = result.unwrap(roaring.from_sorted(a))
