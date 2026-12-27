@@ -267,76 +267,278 @@ pub fn to_list(s: Roaring) -> List[u32] {
 type Op: key = Union | Intersection | Difference | Xor
 
 fn merge_values(left: List[u16], right: List[u16], mode: Op) -> List[u16] {
-    let mut out: List[u16] = list.new()
+    let both = mode == Union || mode == Intersection
+    let only_a = mode != Intersection
+    let only_b = mode == Union || mode == Xor
+    let na = list.len(left)
+    let nb = list.len(right)
+    let bound = if only_b {
+        na + nb
+    } else if only_a {
+        na
+    } else {
+        order.min(na, nb)
+    }
+    let mut out: List[u16] = list.with_capacity(bound)
     let mut a = 0u64
     let mut b = 0u64
-    while a < list.len(left) || b < list.len(right) {
-        if b == list.len(right) || (a < list.len(left) && left[a] < right[b]) {
-            if mode != Intersection {
-                list.push(mut out, left[a])
+    while a < na && b < nb {
+        let x = left[a]
+        let y = right[b]
+        if x < y {
+            if only_a {
+                list.push(mut out, x)
             }
             a += 1
-        } else if a == list.len(left) || right[b] < left[a] {
-            if mode == Union || mode == Xor {
-                list.push(mut out, right[b])
+        } else if y < x {
+            if only_b {
+                list.push(mut out, y)
             }
             b += 1
         } else {
-            if mode == Union || mode == Intersection {
-                list.push(mut out, left[a])
+            if both {
+                list.push(mut out, x)
             }
             a += 1
             b += 1
         }
+    }
+    if only_a {
+        list.append(mut out, list.slice(left, a, na))
+    }
+    if only_b {
+        list.append(mut out, list.slice(right, b, nb))
     }
     take out
 }
 
-fn combine(a: Roaring, b: Roaring, mode: Op) -> Roaring {
-    let mut chunks: List[Chunk] = list.new()
-    let mut cardinality = 0u64
-    let mut left = 0u64
-    let mut right = 0u64
-    while left < list.len(a.chunks) || right < list.len(b.chunks) {
-        let use_left = right == list.len(b.chunks)
-            || (left < list.len(a.chunks) && a.chunks[left].key < b.chunks[right].key)
-        let use_right = left == list.len(a.chunks)
-            || (right < list.len(b.chunks) && b.chunks[right].key < a.chunks[left].key)
-        if use_left {
-            if mode != Intersection {
-                let c = clone(a.chunks[left].values)
-                let n = a.chunks[left].count
-                list.push(mut chunks, Chunk(key: a.chunks[left].key, values: take c, count: n))
-                cardinality += n
+fn add_array(mut out: Roaring, key: u16, take values: List[u16]) {
+    let n = list.len(values)
+    append(mut out, key, encode(take values, false), n)
+}
+
+fn add_bits(mut out: Roaring, key: u16, take bits: List[u64], n: u64) {
+    if n > 4096 {
+        append(mut out, key, Bitmap(take bits), n)
+    } else if n > 0 {
+        let xs = values_of(Bitmap(take bits))
+        append(mut out, key, Array(take xs), n)
+    }
+}
+
+fn bit_op(x: u64, y: u64, mode: Op) -> u64 noalloc {
+    match mode {
+        Union => x | y,
+        Intersection => x & y,
+        Difference => x & ~y,
+        Xor => x ^ y,
+    }
+}
+
+fn two_bitmaps(mut out: Roaring, key: u16, a: List[u64], b: List[u64], mode: Op) {
+    let mut words: List[u64] = list.with_capacity(1024)
+    let mut n = 0u64
+    for i in 0u64 .. 1024 {
+        let word = bit_op(a[i], b[i], mode)
+        n += int.widen(int.count_ones(word))
+        list.push(mut words, word)
+    }
+    add_bits(mut out, key, take words, n)
+}
+
+fn array_bitmap(
+    mut out: Roaring,
+    key: u16,
+    xs: List[u16],
+    bits: List[u64],
+    size: u64,
+    mode: Op,
+    reversed: bool,
+) {
+    if mode == Intersection || (mode == Difference && !reversed) {
+        let mut kept: List[u16] = list.with_capacity(list.len(xs))
+        let member = mode == Intersection
+        for x in xs {
+            let at: u64 = int.widen(x)
+            if ((bits[at >> 6] >> (at & 63)) & 1 != 0) == member {
+                list.push(mut kept, x)
             }
-            left += 1
-        } else if use_right {
-            if mode == Union || mode == Xor {
-                let c = clone(b.chunks[right].values)
-                let n = b.chunks[right].count
-                list.push(mut chunks, Chunk(key: b.chunks[right].key, values: take c, count: n))
-                cardinality += n
-            }
-            right += 1
-        } else {
-            let values = merge_values(
-                values_of(a.chunks[left].values),
-                values_of(b.chunks[right].values),
-                mode,
-            )
-            if list.len(values) > 0 {
-                let n = list.len(values)
-                list.push(
-                    mut chunks,
-                    Chunk(key: a.chunks[left].key, values: encode(take values, true), count: n),
-                )
-                cardinality += n
-            }
-            left += 1
-            right += 1
+        }
+        let n = list.len(kept)
+        append(mut out, key, Array(take kept), n)
+        return
+    }
+    let mut words = clone(bits)
+    let mut n = size
+    for x in xs {
+        let at: u64 = int.widen(x)
+        let i = at >> 6
+        let mask = 1u64 << (at & 63)
+        let old = words[i]
+        let next = bit_op(old, mask, mode)
+        words[i] = next
+        if next > old {
+            n += 1
+        } else if next < old {
+            n -= 1
         }
     }
-    Roaring(chunks: take chunks, cardinality: cardinality)
+    add_bits(mut out, key, take words, n)
+}
+
+type Runs = List[(u16, u16)]
+
+fn run_bits(runs: Runs) -> List[u64] {
+    let mut words: List[u64] = []
+    list.fill(mut words, 1024, 0u64)
+    for (first, last) in runs {
+        let lo: u64 = int.widen(first)
+        let hi: u64 = int.widen(last)
+        let a = lo >> 6
+        let b = hi >> 6
+        let head = 0xffffffffffffffffu64 << (lo & 63)
+        let tail = 0xffffffffffffffffu64 >> (63 - (hi & 63))
+        if a == b {
+            words[a] |= head & tail
+        } else {
+            words[a] |= head
+            list.fill_slice(mut words, a + 1, b - a - 1, 0xffffffffffffffffu64)
+            words[b] |= tail
+        }
+    }
+    take words
+}
+
+fn boundary(xs: Runs, i: u64) -> u64 noalloc {
+    if i >> 1 == list.len(xs) {
+        return 65537
+    }
+    let (a, b) = xs[i >> 1]
+    if i & 1 == 0 {
+        int.widen(a)
+    } else {
+        int.widen(b) + 1
+    }
+}
+
+fn two_runs(mut out: Roaring, key: u16, a: Runs, b: Runs, mode: Op) {
+    let mut ranges: Runs = list.with_capacity(list.len(a) + list.len(b))
+    let mut i = 0u64
+    let mut j = 0u64
+    let mut start = 0u64
+    let mut open = false
+    let mut n = 0u64
+    let mut x = boundary(a, i)
+    let mut y = boundary(b, j)
+    while x <= 65536 || y <= 65536 {
+        let at = order.min(x, y)
+        if at == x {
+            i += 1
+            x = boundary(a, i)
+        }
+        if at == y {
+            j += 1
+            y = boundary(b, j)
+        }
+        let inside = bit_op(i, j, mode) & 1 != 0
+        if open != inside {
+            if open {
+                list.push(mut ranges, (int.truncate(start), int.truncate(at - 1)))
+                n += at - start
+            } else {
+                start = at
+            }
+            open = inside
+        }
+    }
+    if 2 * list.len(ranges) < order.min(n, 4096) {
+        append(mut out, key, Run(take ranges), n)
+    } else if n > 4096 {
+        append(mut out, key, Bitmap(run_bits(ranges)), n)
+    } else if n > 0 {
+        append(mut out, key, Array(values_of(Run(take ranges))), n)
+    }
+}
+
+fn array_runs(mut out: Roaring, key: u16, xs: List[u16], runs: Runs, mode: Op, reversed: bool) {
+    if mode == Intersection || (mode == Difference && !reversed) {
+        let mut kept: List[u16] = list.with_capacity(list.len(xs))
+        let mut j = 0u64
+        for x in xs {
+            while j < list.len(runs) && runs[j].1 < x {
+                j += 1
+            }
+            if (j < list.len(runs) && runs[j].0 <= x) == (mode == Intersection) {
+                list.push(mut kept, x)
+            }
+        }
+        let n = list.len(kept)
+        append(mut out, key, Array(take kept), n)
+        return
+    }
+    let mut singles: Runs = list.with_capacity(list.len(xs))
+    for x in xs {
+        list.push(mut singles, (x, x))
+    }
+    two_runs(mut out, key, runs, singles, mode)
+}
+
+fn combine_chunk(mut out: Roaring, a: Chunk, b: Chunk, mode: Op) {
+    let k = a.key
+    match a.values {
+        Array(xs) => match b.values {
+            Array(ys) => add_array(mut out, k, merge_values(xs, ys, mode)),
+            Bitmap(bits) => array_bitmap(mut out, k, xs, bits, b.count, mode, false),
+            Run(rs) => array_runs(mut out, k, xs, rs, mode, false),
+        },
+        Bitmap(bits) => match b.values {
+            Array(ys) => array_bitmap(mut out, k, ys, bits, a.count, mode, true),
+            Bitmap(other) => two_bitmaps(mut out, k, bits, other, mode),
+            Run(rs) => two_bitmaps(mut out, k, bits, run_bits(rs), mode),
+        },
+        Run(rs) => match b.values {
+            Array(ys) => array_runs(mut out, k, ys, rs, mode, true),
+            Bitmap(bits) => two_bitmaps(mut out, k, run_bits(rs), bits, mode),
+            Run(other) => two_runs(mut out, k, rs, other, mode),
+        },
+    }
+}
+
+fn combine(a: Roaring, b: Roaring, mode: Op) -> Roaring {
+    let na = list.len(a.chunks)
+    let nb = list.len(b.chunks)
+    let keep_a = mode != Intersection
+    let keep_b = mode == Union || mode == Xor
+    let cap = if keep_b {
+        na + nb
+    } else if keep_a {
+        na
+    } else {
+        order.min(na, nb)
+    }
+    let mut out = Roaring(chunks: list.with_capacity(cap), cardinality: 0)
+    let mut i = 0u64
+    let mut j = 0u64
+    while i < na || j < nb {
+        if j == nb || (i < na && a.chunks[i].key < b.chunks[j].key) {
+            if keep_a {
+                out.cardinality += a.chunks[i].count
+                list.push(mut out.chunks, clone(a.chunks[i]))
+            }
+            i += 1
+        } else if i == na || b.chunks[j].key < a.chunks[i].key {
+            if keep_b {
+                out.cardinality += b.chunks[j].count
+                list.push(mut out.chunks, clone(b.chunks[j]))
+            }
+            j += 1
+        } else {
+            combine_chunk(mut out, a.chunks[i], b.chunks[j], mode)
+            i += 1
+            j += 1
+        }
+    }
+    take out
 }
 
 /// Returns the union of two sets.
