@@ -3,6 +3,22 @@
 `hirsel.ai/collections@1` provides pure, zero-authority indexed and bounded data
 structures for Hirsel packages, depending only on toolchain `std@1`.
 
+## Compressed integer sets
+
+Use `std.bitset` for a dense bounded domain. Choose `collections.roaring` for
+sparse u32 ordinals, long runs, or a mixture of sparse and dense regions.
+Each high 16-bit key selects a sorted array of up to 4096 low values or a
+1024-word bitmap. Call `run_optimize(mut set)` after building to compress
+contiguous values into inclusive runs when smaller.
+
+`from_sorted(values)` borrows an ascending list, coalesces duplicates and
+returns the first descending index on error. `from_range(first, last)` includes
+both endpoints and returns an empty set for reversed bounds. Use `new()`
+for an empty set, `count` for its u64 cardinality, `is_empty` or `contains`
+to query it and `for_each` or `to_list` to enumerate in ascending order.
+`intersect`, `union`, `xor` and `difference` (left minus right) return new sets.
+`intersect_with(mut rows, mask)` narrows an owned candidate set.
+
 ## Modules
 
 - **`intern`** — Dense string interner / symbol pool (`Interner`). Assigns

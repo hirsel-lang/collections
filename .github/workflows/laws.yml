@@ -18,8 +18,9 @@ jobs:
     with:
       seed: bootstrap-58019dfa
       seed-sha256: 57c1cc629cdcaf8cb7afcf2c9d92f0f6905f33e3d1feff682e928c16ae15750b
-      floors: '{".": 26}'
+      floors: '{".": 27}'
       required: |-
+        hirsel.ai/collections@1/roaring_laws/sorted_model_covers_container_shapes_and_boundary
         hirsel.ai/collections@1/dlist_laws/invalid_and_recycled_handles_are_harmless
         hirsel.ai/collections@1/dlist_laws/stable_handles_match_a_vector_in_both_directions
         hirsel.ai/collections@1/dlist_laws/churn_reuses_the_slots_it_empties

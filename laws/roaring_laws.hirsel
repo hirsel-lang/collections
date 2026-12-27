@@ -1,101 +1,99 @@
-fn model_merge(a: List[u32], b: List[u32], mode: u8) -> List[u32] {
-    let mut out: List[u32] = list.new()
-    let mut i = 0u64
-    let mut j = 0u64
-    while i < list.len(a) || j < list.len(b) {
-        if j == list.len(b) || (i < list.len(a) && a[i] < b[j]) {
-            if mode == 0 || mode == 2 {
-                list.push(mut out, a[i])
-            }
-            i += 1
-        } else if i == list.len(a) || b[j] < a[i] {
-            if mode == 0 || mode == 2 {
-                list.push(mut out, b[j])
-            }
-            j += 1
-        } else {
-            if mode == 0 || mode == 1 {
-                list.push(mut out, a[i])
-            }
-            i += 1
-            j += 1
-        }
-    }
-    take out
-}
-
-fn case_values(kind: u64, salt: u32) -> List[u32] {
-    let mut out: List[u32] = list.new()
+fn shape(kind: u64, shift: u32) -> List[u32] {
+    let mut xs: List[u32] = []
     if kind == 0 {
-        return out
+        return take xs
     }
-    if kind == 1 {
-        for i in 0u32 .. 4097 {
-            list.push(mut out, i + salt)
-        }
+    let step = if kind == 1 {
+        997u32
     } else if kind == 2 {
-        for i in 0u32 .. 900 {
-            list.push(mut out, (i * 193 + salt) & 0x1ffffu32)
-        }
-        list.sort_ordered(mut out)
-    } else if kind == 3 {
-        for i in 0u32 .. 80 {
-            list.push(mut out, salt + i)
-            list.push(mut out, salt + 65536u32 + i)
-        }
+        3u32
     } else {
-        for i in 0u32 .. 220 {
-            list.push(mut out, salt + i * 7)
+        1u32
+    }
+    let width = if kind == 3 {
+        4200u32
+    } else {
+        17500u32
+    }
+    for base in [0u32, 62000u32, 0xffff0000u32] {
+        let mut i = shift
+        while i < width {
+            list.push(mut xs, base + i)
+            i += step
         }
     }
-    take out
+    list.push(mut xs, 0xffffffffu32)
+    take xs
 }
 
-fn check_case(a: List[u32], b: List[u32]) {
-    let left = roaring.from_sorted(clone(a))
-    let right = roaring.from_sorted(clone(b))
-    assert(roaring.to_list(left) == a)
-    assert(roaring.to_list(right) == b)
-    assert(roaring.count(left) == list.len(a))
-    assert(roaring.count(right) == list.len(b))
-    for value in a {
-        assert(roaring.contains(left, value))
+fn has(xs: List[u32], x: u32) -> bool {
+    match list.binary_search(xs, x) {
+        Ok(_) => true,
+        Error(_) => false
     }
-    for value in b {
-        assert(roaring.contains(right, value))
+}
+
+fn check(set: roaring.Roaring, model: List[u32]) {
+    assert(roaring.to_list(set) == model)
+    assert(roaring.count(set) == list.len(model))
+    assert(roaring.is_empty(set) == (list.len(model) == 0))
+    let probes: List[
+        u32,
+    ] = [0u32, 63, 64, 65534, 65535, 65536, 65537, 131072, 0xfffffffe, 0xffffffff]
+    for x in probes {
+        assert(roaring.contains(set, x) == has(model, x))
     }
-    for value in [0u32, 1u32, 65535u32, 65536u32, 131071u32, 0xffffffffu32] {
-        assert(roaring.contains(left, value) == list.contains(a, value))
-        assert(roaring.contains(right, value) == list.contains(b, value))
+    for x in model {
+        assert(roaring.contains(set, x))
     }
-    assert(roaring.to_list(roaring.union(left, right)) == model_merge(a, b, 0))
-    assert(roaring.to_list(roaring.intersect(left, right)) == model_merge(a, b, 1))
-    assert(roaring.to_list(roaring.difference(left, right)) == model_merge(a, b, 2))
-    assert(roaring.to_list(roaring.xor(left, right)) == model_merge(a, b, 3))
-    let mut in_place = roaring.from_sorted(clone(a))
-    roaring.intersect_with(mut in_place, right)
-    assert(roaring.to_list(in_place) == model_merge(a, b, 1))
-    roaring.run_optimize(mut in_place)
-    assert(roaring.to_list(in_place) == model_merge(a, b, 1))
 }
 
 @test
 fn sorted_model_covers_container_shapes_and_boundary() -> Result[(), String] {
-    let mut salt = 0u32
-    for kind in 0u64 .. 5 {
-        let a = case_values(kind, salt)
-        let b = case_values((kind + 2) % 5, salt + 17)
-        check_case(a, b)
-        salt += 30000
-    }
-    let ranges: List[(u32, u32)] = [(65530u32, 65540u32), (131000u32, 131100u32)]
-    let built = roaring.from_ranges(ranges)
-    let mut want: List[u32] = list.new()
-    for (lo, hi) in ranges {
-        for value in lo .. hi {
-            list.push(mut want, value)
+    for l in 0u64 .. 4 {
+        for r in 0u64 .. 4 {
+            let a = shape(l, 0)
+            let b = shape(r, 3)
+            let mut left = result.unwrap(roaring.from_sorted(a))
+            let mut right = result.unwrap(roaring.from_sorted(b))
+            check(left, a)
+            check(right, b)
+            roaring.run_optimize(mut left)
+            roaring.run_optimize(mut right)
+            let mut either = clone(a)
+            let mut both: List[u32] = []
+            let mut diff: List[u32] = []
+            for x in a {
+                if has(b, x) {
+                    list.push(mut both, x)
+                } else {
+                    list.push(mut diff, x)
+                }
+            }
+            let mut one = clone(diff)
+            for x in b {
+                if !has(a, x) {
+                    list.push(mut either, x)
+                    list.push(mut one, x)
+                }
+            }
+            list.sort_ordered(mut either)
+            list.sort_ordered(mut one)
+            check(roaring.union(left, right), either)
+            check(roaring.xor(left, right), one)
+            check(roaring.difference(left, right), diff)
+            check(roaring.intersect(left, right), both)
+            roaring.intersect_with(mut left, right)
+            check(left, both)
+            check(right, b)
         }
     }
-    assert(roaring.to_list(built) == want)
-    Ok(())
+    check(roaring.from_range(65534, 65537), [65534, 65535, 65536, 65537])
+    check(roaring.from_range(2, 1), [])
+    check(result.unwrap(roaring.from_sorted([0, 0, 65536, 65536])), [0, 65536])
+    assert(roaring.count(roaring.from_range(0, 0xffffffff)) == 4294967296)
+    match roaring.from_sorted([65536, 65535]) {
+        Error(1) => Ok(()),
+        _ => Error("descending input accepted"),
+    }
 }
