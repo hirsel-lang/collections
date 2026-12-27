@@ -128,9 +128,9 @@ fn sorted_model_covers_container_shapes_and_boundary() -> Result[(), String] {
     let lengths: List[u64] = [1, 7, 8, 9, 15, 16, 17, 60, 700]
     for l in lengths {
         for r in lengths {
-            for most in [2u32, 5u32] {
+            for gaps in [(2u32, 2u32), (2u32, 5u32), (5u32, 2u32), (5u32, 5u32)] {
                 for from_end in [false, true] {
-                    compare(steps(l, most, from_end, 7), steps(r, most, from_end, 11))
+                    compare(steps(l, gaps.0, from_end, 7), steps(r, gaps.1, from_end, 11))
                 }
             }
         }
