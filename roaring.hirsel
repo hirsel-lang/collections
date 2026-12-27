@@ -284,12 +284,16 @@ fn copy_below(mut out: List[u16], to: u64, xs: List[u16], from: u64, x: u64) -> 
         return n
     }
     let limit: Simd[u16, 8] = simd.splat(int.truncate(x))
+    let room = list.len(out) - 8
+    let ahead = int.wrapping_sub(to, from)
     while at + 8 <= n {
         let block: Simd[u16, 8] = list.lanes(xs, at)
-        list.set_lanes(mut out, to + (at - from), block)
+        let used = int.wrapping_add(at, ahead)
+        assert(used <= room)
+        list.set_lanes(mut out, used, block)
         let reached = simd.bitmask(simd.eq(simd.saturating_sub(limit, block), simd.splat(0)))
         if reached != 0 {
-            return at + int.widen(int.trailing_zeros(reached))
+            return int.wrapping_add(at, int.widen(int.trailing_zeros(reached)))
         }
         at += 8
     }
@@ -389,6 +393,7 @@ fn select_values(
     } else {
         255
     }
+    let room = list.len(out) - 8
     let mut used = 0u64
     let mut i = 0u64
     let mut j = 0u64
@@ -403,8 +408,8 @@ fn select_values(
         let y: Simd[u16, 8] = list.lanes(right, j)
         // Every lane of x meets every lane of y: both orders of the halves of x, against the four
         // turns of the lanes inside each half of y.
-        let halves: Simd[u64, 2] = simd.cast(x)
-        let w: Simd[u16, 8] = simd.cast((simd.shuffle(halves, halves, [1, 0]) : Simd[u64, 2]))
+        let pairs: Simd[u32, 4] = simd.cast(x)
+        let w: Simd[u16, 8] = simd.cast((simd.shuffle(pairs, pairs, [2, 3, 0, 1]) : Simd[u32, 4]))
         let y1: Simd[u16, 8] = simd.shuffle(y, y, [1, 0, 3, 2, 5, 4, 7, 6])
         let y2: Simd[u16, 8] = simd.shuffle(y, y, [2, 3, 0, 1, 6, 7, 4, 5])
         let y3: Simd[u16, 8] = simd.shuffle(y, y, [3, 2, 1, 0, 7, 6, 5, 4])
@@ -416,6 +421,7 @@ fn select_values(
         let keep = (found ^ other) & live & 255
         let row: Simd[u8, 16] = inline.lanes(PACKED, keep << 4)
         let packed = simd.swizzle((simd.cast(x) : Simd[u8, 16]), row & simd.splat(15))
+        assert(used <= room)
         list.set_lanes(mut out, used, (simd.cast(packed) : Simd[u16, 8]))
         // The list whose block ends first moves on, or both do. Which one is hard to predict, so
         // each step is a mask: all ones when that list moves.
@@ -440,8 +446,8 @@ fn select_values(
     while i <= last_i && j <= last_j {
         let x: Simd[u16, 8] = list.lanes(left, i)
         let y: Simd[u16, 8] = list.lanes(right, j)
-        let halves: Simd[u64, 2] = simd.cast(x)
-        let w: Simd[u16, 8] = simd.cast((simd.shuffle(halves, halves, [1, 0]) : Simd[u64, 2]))
+        let pairs: Simd[u32, 4] = simd.cast(x)
+        let w: Simd[u16, 8] = simd.cast((simd.shuffle(pairs, pairs, [2, 3, 0, 1]) : Simd[u32, 4]))
         let y1: Simd[u16, 8] = simd.shuffle(y, y, [1, 0, 3, 2, 5, 4, 7, 6])
         let y2: Simd[u16, 8] = simd.shuffle(y, y, [2, 3, 0, 1, 6, 7, 4, 5])
         let y3: Simd[u16, 8] = simd.shuffle(y, y, [3, 2, 1, 0, 7, 6, 5, 4])
@@ -453,6 +459,7 @@ fn select_values(
         let keep = (found ^ other) & 255
         let row: Simd[u8, 16] = inline.lanes(PACKED, keep << 4)
         let packed = simd.swizzle((simd.cast(x) : Simd[u8, 16]), row & simd.splat(15))
+        assert(used <= room)
         list.set_lanes(mut out, used, (simd.cast(packed) : Simd[u16, 8]))
         let a: u64 = int.widen(left[i + 7])
         let b: u64 = int.widen(right[j + 7])
@@ -527,6 +534,8 @@ fn merge_values(
     // Nothing precedes the first value: that lane is not kept and differs from the next.
     let mut before: Simd[u64, 2] = simd.cast((simd.splat(~first) : Simd[u16, 8]))
     let mut live = 254u64
+    let room = list.len(out) - 8
+    let last = list.len(pair) - 8
     let mut used = 0u64
     // The blocks left, and two of 65535 to push the last sixteen values out.
     for _ in 0u64 .. ((na + 7) >> 3) + ((nb + 7) >> 3) + 1 {
@@ -534,7 +543,9 @@ fn merge_values(
         let head_b: u64 = int.widen(pair[j])
         // All ones when the block comes from b.
         let other = int.wrapping_sub(0, int.wrapping_sub(head_b, head_a) >> 63)
-        let next: Simd[u16, 8] = list.lanes(pair, i ^ ((i ^ j) & other))
+        let from = i ^ ((i ^ j) & other)
+        assert(from <= last)
+        let next: Simd[u16, 8] = list.lanes(pair, from)
         let by_b = 8 & other
         j = int.wrapping_add(j, by_b)
         i = int.wrapping_add(i, by_b ^ 8)
@@ -595,6 +606,7 @@ fn merge_values(
         let keep = ~simd.bitmask(twice) & live
         let row: Simd[u8, 16] = inline.lanes(PACKED, (keep & 255) << 4)
         let packed = simd.swizzle((simd.cast(x) : Simd[u8, 16]), row & simd.splat(15))
+        assert(used <= room)
         list.set_lanes(mut out, used, (simd.cast(packed) : Simd[u16, 8]))
         used += int.widen(int.count_ones(keep))
         before = low
@@ -662,6 +674,7 @@ fn merge_skewed(mut out: List[u16], few: List[u16], many: List[u16], xor: bool) 
 
 // The values of a bitmap in order.
 fn extract(mut out: List[u16], bits: List[u64]) -> u64 noalloc {
+    let last = list.len(out) - 4
     let mut used = 0u64
     for i in 0u64 .. list.len(bits) {
         let mut word = bits[i]
@@ -672,13 +685,20 @@ fn extract(mut out: List[u16], bits: List[u64]) -> u64 noalloc {
         let next = used + int.widen(int.count_ones(word))
         // Four at a time. Those past the last one are overwritten.
         while used < next {
-            out[used] = int.truncate(base + int.widen(int.trailing_zeros(word)))
+            assert(used <= last)
+            out[used] = int.truncate(int.wrapping_add(base, int.widen(int.trailing_zeros(word))))
             word &= int.wrapping_sub(word, 1)
-            out[used + 1] = int.truncate(base + int.widen(int.trailing_zeros(word)))
+            out[
+                used + 1
+            ] = int.truncate(int.wrapping_add(base, int.widen(int.trailing_zeros(word))))
             word &= int.wrapping_sub(word, 1)
-            out[used + 2] = int.truncate(base + int.widen(int.trailing_zeros(word)))
+            out[
+                used + 2
+            ] = int.truncate(int.wrapping_add(base, int.widen(int.trailing_zeros(word))))
             word &= int.wrapping_sub(word, 1)
-            out[used + 3] = int.truncate(base + int.widen(int.trailing_zeros(word)))
+            out[
+                used + 3
+            ] = int.truncate(int.wrapping_add(base, int.widen(int.trailing_zeros(word))))
             word &= int.wrapping_sub(word, 1)
             used += 4
         }
@@ -948,6 +968,7 @@ fn select_bits(mut out: List[u16], xs: List[u16], bits: List[u64], absent: u64) 
     let flip = 255 * absent
     let mut used = 0u64
     let mut i = 0u64
+    let room = list.len(out) - 8
     while i + 8 <= n {
         let v7: u64 = int.widen(xs[i + 7])
         let mut keep = (words[v7 >> 6] >> (v7 & 63)) & 1
@@ -967,8 +988,9 @@ fn select_bits(mut out: List[u16], xs: List[u16], bits: List[u64], absent: u64) 
         keep = keep << 1 | (words[v0 >> 6] >> (v0 & 63)) & 1
         keep ^= flip
         let x: Simd[u16, 8] = list.lanes(xs, i)
-        let row: Simd[u8, 16] = inline.lanes(PACKED, keep << 4)
+        let row: Simd[u8, 16] = inline.lanes(PACKED, (keep & 255) << 4)
         let packed = simd.swizzle((simd.cast(x) : Simd[u8, 16]), row & simd.splat(15))
+        assert(used <= room)
         list.set_lanes(mut out, used, (simd.cast(packed) : Simd[u16, 8]))
         used += int.widen(int.count_ones(keep))
         i += 8
