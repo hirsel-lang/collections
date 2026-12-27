@@ -3,9 +3,9 @@ pkg_v1.Package(
     version: "1.1.0",
     min_hirsel: "0.5.0",
     description: Some(
-        "Pure string interner, ring buffer, LRU cache, binary heap, byte trie and indexed doubly linked list.",
+        "Pure collections including compressed Roaring sets of u32 values.",
     ),
-    topics: Some(["collections", "intern", "ring", "lru"]),
+    topics: Some(["collections", "intern", "ring", "lru", "roaring"]),
     charge: ChargeV1,
     sources: [
         ("intern.hirsel", "intern"),
@@ -14,6 +14,7 @@ pkg_v1.Package(
         ("dlist.hirsel", "dlist"),
         ("radix.hirsel", "radix"),
         ("heap.hirsel", "heap"),
+        ("roaring.hirsel", "roaring"),
     ],
     dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
     tests: Some(Tests(
@@ -25,6 +26,7 @@ pkg_v1.Package(
             ("laws/dlist_laws.hirsel", "dlist_laws"),
             ("laws/radix_laws.hirsel", "radix_laws"),
             ("laws/heap_laws.hirsel", "heap_laws"),
+            ("laws/roaring_laws.hirsel", "roaring_laws"),
         ],
         root_limit: Some(268435456),
         grants: [],
