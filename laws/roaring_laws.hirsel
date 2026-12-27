@@ -58,44 +58,81 @@ fn check(set: roaring.Roaring, model: List[u32]) {
     }
 }
 
+// Every operation on two sets against a merge of their sorted lists.
+fn compare(a: List[u32], b: List[u32]) {
+    let mut left = result.unwrap(roaring.from_sorted(a))
+    let mut right = result.unwrap(roaring.from_sorted(b))
+    check(left, a)
+    check(right, b)
+    roaring.run_optimize(mut left)
+    roaring.run_optimize(mut right)
+    let mut either = clone(a)
+    let mut both: List[u32] = []
+    let mut diff: List[u32] = []
+    for x in a {
+        if has(b, x) {
+            list.push(mut both, x)
+        } else {
+            list.push(mut diff, x)
+        }
+    }
+    let mut one = clone(diff)
+    for x in b {
+        if !has(a, x) {
+            list.push(mut either, x)
+            list.push(mut one, x)
+        }
+    }
+    list.sort_ordered(mut either)
+    list.sort_ordered(mut one)
+    check(roaring.union(left, right), either)
+    check(roaring.xor(left, right), one)
+    check(roaring.difference(left, right), diff)
+    check(roaring.intersect(left, right), both)
+    roaring.intersect_with(mut left, right)
+    check(left, both)
+    check(right, b)
+}
+
+// Ascending values with gaps of 1 to `most`, from 0 or up to 65535.
+fn steps(count: u64, most: u32, from_end: bool, seed: u32) -> List[u32] {
+    let mut xs: List[u32] = []
+    let mut state = seed
+    let mut at = 0u32
+    for _ in 0u64 .. count {
+        list.push(
+            mut xs,
+            if from_end {
+                65535 - at
+            } else {
+                at
+            },
+        )
+        state = int.wrapping_add(int.wrapping_mul(state, 1664525u32), 1013904223u32)
+        at += 1 + (state >> 16) % most
+    }
+    list.sort_ordered(mut xs)
+    take xs
+}
+
 @test
 fn sorted_model_covers_container_shapes_and_boundary() -> Result[(), String] {
     for l in 0u64 .. 5 {
         for r in 0u64 .. 5 {
             let a = shape(l, 0)
             let b = shape(r, 3)
-            let mut left = result.unwrap(roaring.from_sorted(a))
-            let mut right = result.unwrap(roaring.from_sorted(b))
-            check(left, a)
-            check(right, b)
-            roaring.run_optimize(mut left)
-            roaring.run_optimize(mut right)
-            let mut either = clone(a)
-            let mut both: List[u32] = []
-            let mut diff: List[u32] = []
-            for x in a {
-                if has(b, x) {
-                    list.push(mut both, x)
-                } else {
-                    list.push(mut diff, x)
+            compare(a, b)
+        }
+    }
+    // Lengths around a block of eight, and one side much longer.
+    let lengths: List[u64] = [1, 7, 8, 9, 15, 16, 17, 60, 700]
+    for l in lengths {
+        for r in lengths {
+            for most in [2u32, 5u32] {
+                for from_end in [false, true] {
+                    compare(steps(l, most, from_end, 7), steps(r, most, from_end, 11))
                 }
             }
-            let mut one = clone(diff)
-            for x in b {
-                if !has(a, x) {
-                    list.push(mut either, x)
-                    list.push(mut one, x)
-                }
-            }
-            list.sort_ordered(mut either)
-            list.sort_ordered(mut one)
-            check(roaring.union(left, right), either)
-            check(roaring.xor(left, right), one)
-            check(roaring.difference(left, right), diff)
-            check(roaring.intersect(left, right), both)
-            roaring.intersect_with(mut left, right)
-            check(left, both)
-            check(right, b)
         }
     }
     check(roaring.from_range(65534, 65537), [65534, 65535, 65536, 65537])
