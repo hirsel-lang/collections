@@ -12,7 +12,7 @@ fn check_opt_u64(got: Option[u64], want: Option[u64], msg: String) -> Result[(),
     match got {
         Some(a) => match want {
             Some(b) if a == b => Ok(()),
-            _ => Error(string.from(msg)),
+            None | Some(..) => Error(string.from(msg)),
         },
         None => match want {
             None => Ok(()),
@@ -51,7 +51,7 @@ pub fn eviction_peek_contains_and_same_key() -> Result[(), String] {
                 }
                 evicted_count += 1
             },
-            _ => return Error("unexpected put result"),
+            lru.Replaced(..) | lru.Rejected(..) => return Error("unexpected put result"),
         }
     }
     if lru.len(cache) != 128 || lru.capacity(cache) != 128 || evicted_count != 128 {
@@ -102,7 +102,10 @@ pub fn eviction_peek_contains_and_same_key() -> Result[(), String] {
     check_opt_u64(option.copied(lru.peek(c2, 1)), Some(10), "peek(1)")?
     match lru.put(mut c2, 3, 30) {
         Evicted(key: 1, value: 10) => (),
-        _ => return Error("contains/peek must not have promoted key 1"),
+        lru.Inserted
+            | lru.Replaced(..)
+            | lru.Evicted(..)
+            | lru.Rejected(..) => return Error("contains/peek must not have promoted key 1"),
     }
 
     // 3. TestCache_EvictionSameKey: re-putting existing key promotes without eviction
@@ -111,12 +114,18 @@ pub fn eviction_peek_contains_and_same_key() -> Result[(), String] {
     let _ = lru.put(mut c3, 2, 2)
     match lru.put(mut c3, 1, 100) {
         Replaced(1) => (),
-        _ => return Error("same key put must return Replaced"),
+        lru.Inserted
+            | lru.Replaced(..)
+            | lru.Evicted(..)
+            | lru.Rejected(..) => return Error("same key put must return Replaced"),
     }
     check_list_u64(lru.keys_mru(c3), [1, 2], "mru order after same-key put")?
     match lru.put(mut c3, 3, 3) {
         Evicted(key: 2, value: 2) => (),
-        _ => return Error("expected key 2 to be evicted"),
+        lru.Inserted
+            | lru.Replaced(..)
+            | lru.Evicted(..)
+            | lru.Rejected(..) => return Error("expected key 2 to be evicted"),
     }
     check_list_u64(lru.keys_mru(c3), [3, 1], "mru order after eviction")?
     Ok(())

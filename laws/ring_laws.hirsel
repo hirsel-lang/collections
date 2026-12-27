@@ -2,7 +2,7 @@ fn check_opt_u64(got: Option[u64], want: Option[u64], msg: String) -> Result[(),
     match got {
         Some(a) => match want {
             Some(b) if a == b => Ok(()),
-            _ => Error(string.from(msg)),
+            None | Some(..) => Error(string.from(msg)),
         },
         None => match want {
             None => Ok(()),
@@ -23,11 +23,11 @@ pub fn zero_capacity_ring_is_safe() -> Result[(), String] {
     }
     match ring.push_back(mut r, 10) {
         Error(10) => (),
-        _ => return Error("push_back on cap 0 must return Error(x)"),
+        Ok(..) | Error(..) => return Error("push_back on cap 0 must return Error(x)"),
     }
     match ring.push_front(mut r, 20) {
         Error(20) => (),
-        _ => return Error("push_front on cap 0 must return Error(x)"),
+        Ok(..) | Error(..) => return Error("push_front on cap 0 must return Error(x)"),
     }
     check_opt_u64(ring.push_overwrite(mut r, 30), Some(30), "push_overwrite cap 0")?
     check_opt_u64(ring.push_front_overwrite(mut r, 40), Some(40), "push_front_overwrite cap 0")?
@@ -59,7 +59,7 @@ pub fn single_slot_and_non_power_of_two_wrap_around() -> Result[(), String] {
     }
     match ring.push_back(mut one, 2) {
         Error(2) => (),
-        _ => return Error("cap 1 push_back while full must fail"),
+        Ok(..) | Error(..) => return Error("cap 1 push_back while full must fail"),
     }
     check_opt_u64(ring.push_overwrite(mut one, 2), Some(1), "cap 1 overwrite")?
     check_view_u64(ring.peek_front(one), Some(2), "cap 1 peek_front")?
@@ -107,11 +107,11 @@ pub fn owned_strings_overwrite_clear_and_drain() -> Result[(), String] {
     let _ = ring.push_overwrite(mut r, "gamma")
     match ring.push_overwrite(mut r, "delta") {
         Some(evicted) if evicted == "alpha" => (),
-        _ => return Error("expected alpha to be evicted"),
+        None | Some(..) => return Error("expected alpha to be evicted"),
     }
     match ring.push_front_overwrite(mut r, "zero") {
         Some(evicted) if evicted == "delta" => (),
-        _ => return Error("expected delta to be evicted by push_front_overwrite"),
+        None | Some(..) => return Error("expected delta to be evicted by push_front_overwrite"),
     }
     let drained = ring.drain_to_list(mut r)
     if !ring.is_empty(r) || ring.capacity(r) != 3 {
@@ -184,7 +184,7 @@ fn run_ring_model(cap: u64, init_seed: u64, steps: u64) -> Result[(), String] {
             if list.len(model) == cap {
                 match res {
                     Error(v) if v == val => (),
-                    _ => return Error("push_back full diverged"),
+                    Ok(..) | Error(..) => return Error("push_back full diverged"),
                 }
             } else {
                 match res {
@@ -198,7 +198,7 @@ fn run_ring_model(cap: u64, init_seed: u64, steps: u64) -> Result[(), String] {
             if list.len(model) == cap {
                 match res {
                     Error(v) if v == val => (),
-                    _ => return Error("push_front full diverged"),
+                    Ok(..) | Error(..) => return Error("push_front full diverged"),
                 }
             } else {
                 match res {

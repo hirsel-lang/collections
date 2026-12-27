@@ -2,7 +2,7 @@ fn check_opt_u64(got: Option[u64], want: Option[u64], msg: String) -> Result[(),
     match got {
         Some(a) => match want {
             Some(b) if a == b => Ok(()),
-            _ => Error(string.from(msg)),
+            None | Some(..) => Error(string.from(msg)),
         },
         None => match want {
             None => Ok(()),
@@ -31,7 +31,10 @@ pub fn zero_and_one_capacity_edge_cases() -> Result[(), String] {
     }
     match lru.put(mut zero, 1, 100) {
         Rejected(key: 1, value: 100) => (),
-        _ => return Error("cap 0 put must return Rejected"),
+        lru.Inserted
+            | lru.Replaced(..)
+            | lru.Evicted(..)
+            | lru.Rejected(..) => return Error("cap 0 put must return Rejected"),
     }
     if lru.contains(zero, 1) || lru.touch(mut zero, 1) {
         return Error("cap 0 must not contain key")
@@ -47,17 +50,25 @@ pub fn zero_and_one_capacity_edge_cases() -> Result[(), String] {
     let mut one: lru.Lru[u64, u64] = lru.with_capacity(1)
     match lru.put(mut one, 1, 10) {
         Inserted => (),
-        _ => return Error("cap 1 first insert failed"),
+        lru.Replaced(..)
+            | lru.Evicted(..)
+            | lru.Rejected(..) => return Error("cap 1 first insert failed"),
     }
     // Updating existing key in cap 1 must Replace, never Evict.
     match lru.put(mut one, 1, 11) {
         Replaced(10) => (),
-        _ => return Error("cap 1 update should return Replaced(10)"),
+        lru.Inserted
+            | lru.Replaced(..)
+            | lru.Evicted(..)
+            | lru.Rejected(..) => return Error("cap 1 update should return Replaced(10)"),
     }
     // Inserting a different key must Evict (1, 11).
     match lru.put(mut one, 2, 20) {
         Evicted(key: 1, value: 11) => (),
-        _ => return Error("cap 1 eviction mismatch"),
+        lru.Inserted
+            | lru.Replaced(..)
+            | lru.Evicted(..)
+            | lru.Rejected(..) => return Error("cap 1 eviction mismatch"),
     }
     check_opt_u64(lru.get(mut one, 1), None, "cap 1 evicted key gone")?
     check_opt_u64(lru.get(mut one, 2), Some(20), "cap 1 new key present")?
@@ -91,19 +102,19 @@ pub fn touch_mutate_and_pop_follow_recency() -> Result[(), String] {
     // Order MRU->LRU is now banana, apple, cherry.
     match lru.pop_lru(mut c) {
         Some((k, v)) if k == "cherry" && v == "dark" => (),
-        _ => return Error("first pop_lru should be cherry"),
+        None | Some(..) => return Error("first pop_lru should be cherry"),
     }
     match lru.peek(c, "banana") {
         Some(v) if v == "yellow_ripe" => (),
-        _ => return Error("mutated value not stored"),
+        None | Some(..) => return Error("mutated value not stored"),
     }
     match lru.pop_lru(mut c) {
         Some((k, v)) if k == "apple" && v == "red" => (),
-        _ => return Error("second pop_lru should be apple"),
+        None | Some(..) => return Error("second pop_lru should be apple"),
     }
     match lru.pop_lru(mut c) {
         Some((k, v)) if k == "banana" && v == "yellow_ripe" => (),
-        _ => return Error("third pop_lru should be banana"),
+        None | Some(..) => return Error("third pop_lru should be banana"),
     }
     match lru.pop_lru(mut c) {
         None => (),
@@ -175,27 +186,38 @@ fn run_lru_model(cap: u64, init_seed: u64, steps: u64) -> Result[(), String] {
             if cap == 0 {
                 match got {
                     Rejected(key: rk, value: rv) if rk == key && rv == val => (),
-                    _ => return Error("model put cap 0 diverged"),
+                    lru.Inserted
+                        | lru.Replaced(..)
+                        | lru.Evicted(..)
+                        | lru.Rejected(..) => return Error("model put cap 0 diverged"),
                 }
             } else if let Some(pos) = model_find(model, key) {
                 let (_, old_v) = std.list.remove(mut model, pos)
                 std.list.insert(mut model, 0, (key, val))
                 match got {
                     Replaced(rv) if rv == old_v => (),
-                    _ => return Error("model put replace diverged"),
+                    lru.Inserted
+                        | lru.Replaced(..)
+                        | lru.Evicted(..)
+                        | lru.Rejected(..) => return Error("model put replace diverged"),
                 }
             } else if list.len(model) == cap {
                 let (ek, ev) = option.unwrap(list.pop(mut model))
                 std.list.insert(mut model, 0, (key, val))
                 match got {
                     Evicted(key: gk, value: gv) if gk == ek && gv == ev => (),
-                    _ => return Error("model put evict diverged"),
+                    lru.Inserted
+                        | lru.Replaced(..)
+                        | lru.Evicted(..)
+                        | lru.Rejected(..) => return Error("model put evict diverged"),
                 }
             } else {
                 std.list.insert(mut model, 0, (key, val))
                 match got {
                     Inserted => (),
-                    _ => return Error("model put insert diverged"),
+                    lru.Replaced(..)
+                        | lru.Evicted(..)
+                        | lru.Rejected(..) => return Error("model put insert diverged"),
                 }
             }
         } else if op <= 8 {
@@ -253,7 +275,7 @@ fn run_lru_model(cap: u64, init_seed: u64, steps: u64) -> Result[(), String] {
             match got {
                 Some((gk, gv)) => match want {
                     Some((wk, wv)) if gk == wk && gv == wv => (),
-                    _ => return Error("model pop_lru diverged"),
+                    None | Some(..) => return Error("model pop_lru diverged"),
                 },
                 None => match want {
                     None => (),
@@ -287,7 +309,8 @@ fn eviction_and_removal_reuse_slots() -> Result[(), String] {
         match lru.put(mut c, i, [i; 512]) {
             lru.Evicted(key, value) => assert(key + 4 == i && value[511] == key),
             lru.Inserted => assert(i < 4 || i % 3 == 1),
-            _ => fail("a fresh key was neither inserted nor evicting"),
+            lru.Replaced(..)
+                | lru.Rejected(..) => fail("a fresh key was neither inserted nor evicting"),
         }
         if i >= 4 && i % 3 == 0 {
             assert(option.unwrap(lru.remove(mut c, i - 3))[0] == i - 3)

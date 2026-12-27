@@ -2,7 +2,7 @@ fn check_opt_u64(got: Option[u64], want: Option[u64], msg: String) -> Result[(),
     match got {
         Some(a) => match want {
             Some(b) if a == b => Ok(()),
-            _ => Error(string.from(msg)),
+            None | Some(..) => Error(string.from(msg)),
         },
         None => match want {
             None => Ok(()),
@@ -19,7 +19,7 @@ fn check_opt_str(
     match got {
         Some(a) => match want {
             Some(b) if a == b => Ok(()),
-            _ => Error(string.from(msg)),
+            None | Some(..) => Error(string.from(msg)),
         },
         None => match want {
             None => Ok(()),

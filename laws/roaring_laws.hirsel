@@ -141,6 +141,6 @@ fn sorted_model_covers_container_shapes_and_boundary() -> Result[(), String] {
     assert(roaring.count(roaring.from_range(0, 0xffffffff)) == 4294967296)
     match roaring.from_sorted([65536, 65535]) {
         Error(1) => Ok(()),
-        _ => Error("descending input accepted"),
+        Ok(..) | Error(..) => Error("descending input accepted"),
     }
 }
