@@ -63,11 +63,7 @@ pub fn top_k[T: ordered + shareable](items: List[T], k: u64) -> List[T] {
             sift_down(mut best, 0, n)
         }
     }
-    let mut end = n
-    while end > 1 {
-        end -= 1
-        list.swap(mut best, 0, end)
-        sift_down(mut best, 0, end)
-    }
+    list.sort_ordered(mut best)
+    list.reverse(mut best)
     take best
 }
