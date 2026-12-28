@@ -26,9 +26,9 @@ pub opaque type Roaring: shareable + send {
     cardinality: u64,
 }
 
-fn encode(take values: List[u16], optimize: bool) -> Container {
+fn encode(take values: List[u16]) -> Container {
     let count = list.len(values)
-    if optimize && count > 0 {
+    if count > 0 {
         let mut flips: Runs = list.filled(2 * count + SLACK, 0u16)
         let used = flips_of(mut flips, values)
         if used < order.min(count, 4096) {
@@ -69,21 +69,68 @@ pub fn new() -> Roaring {
 /// Accepts duplicates. Returns the index of the first descending value.
 pub fn from_sorted(values: List[u32]) -> Result[Roaring, u64] {
     let mut set = new()
+    let n = list.len(values)
+    let mut lows: List[u16] = list.filled(order.min(n, 65536) + SLACK, 0u16)
     let mut at = 0u64
-    while at < list.len(values) {
-        let key: u16 = int.truncate(values[at] >> 16)
-        let mut lows: List[u16] = []
-        while at < list.len(values) && values[at] >> 16 == int.widen(key) {
-            if at > 0 && values[at] < values[at - 1] {
-                return Error(at)
+    while at < n {
+        let first = values[at]
+        if at > 0 && first < values[at - 1] {
+            return Error(at)
+        }
+        let last = first | 65535
+        let mut previous = first
+        let mut used = 1u64
+        lows[0] = int.truncate(first)
+        at += 1
+        while at < n {
+            // Eight values that climb and stay in the chunk go in together.
+            while at + 8 <= n && values[at + 7] <= last {
+                let before: Simd[u32, 4] = list.lanes(values, at - 1)
+                let low: Simd[u32, 4] = list.lanes(values, at)
+                let middle: Simd[u32, 4] = list.lanes(values, at + 3)
+                let high: Simd[u32, 4] = list.lanes(values, at + 4)
+                let climbs = simd.lt(before, low) & simd.lt(middle, high)
+                if simd.bitmask(climbs) != 15 {
+                    break
+                }
+                let block: Simd[
+                    u16,
+                    8,
+                ] = simd.shuffle(
+                    (simd.cast(low) : Simd[u16, 8]),
+                    (simd.cast(high) : Simd[u16, 8]),
+                    [0, 2, 4, 6, 8, 10, 12, 14],
+                )
+                list.set_lanes(mut lows, used, block)
+                used += 8
+                at += 8
+                previous = values[at - 1]
             }
-            if at == 0 || values[at] != values[at - 1] {
-                list.push(mut lows, int.truncate(values[at]))
+            if at == n {
+                break
+            }
+            let value = values[at]
+            if value <= previous {
+                if value < previous {
+                    return Error(at)
+                }
+            } else if value > last {
+                break
+            } else {
+                lows[used] = int.truncate(value)
+                used += 1
+                previous = value
             }
             at += 1
         }
-        let n = list.len(lows)
-        append(mut set, key, encode(take lows, false), n)
+        let values = if used > 4096 {
+            let mut bits: List[u64] = list.filled(1024, 0u64)
+            put_bits(mut bits, list.slice(lows, 0, used))
+            Bitmap(take bits)
+        } else {
+            Array(clone(list.slice(lows, 0, used)))
+        }
+        append(mut set, int.truncate(first >> 16), take values, used)
     }
     Ok(take set)
 }
@@ -194,14 +241,69 @@ pub fn for_each(s: Roaring, visit: scoped fn(u32)) {
 }
 
 pub fn to_list(s: Roaring) -> List[u32] {
-    let mut out: List[u32] = list.with_capacity(count(s))
-    for_each(
-        s,
-        scoped fn(x: u32) {
-            list.push(mut out, x)
-        },
-    )
+    let total = count(s)
+    let mut out: List[u32] = list.filled(total + SLACK, 0u32)
+    let mut lows: List[u16] = []
+    let mut used = 0u64
+    for chunk in s.chunks {
+        let base: u32 = int.widen(chunk.key) << 16
+        match chunk.values {
+            Array(xs) => {
+                used = widen_values(mut out, used, xs, base)
+            },
+            Run(flips) => {
+                let mut i = 0u64
+                while i < list.len(flips) {
+                    let start: u64 = int.widen(flips[i])
+                    let n = flip_at(flips, i + 1) - start
+                    let mut ramp: Simd[
+                        u32,
+                        4,
+                    ] = simd.wrapping_add(
+                        simd.splat(base | int.widen(flips[i])),
+                        simd.from([0u32, 1, 2, 3]),
+                    )
+                    let mut done = 0u64
+                    while done < n {
+                        list.set_lanes(mut out, used + done, ramp)
+                        ramp = simd.wrapping_add(ramp, simd.splat(4u32))
+                        done += 4
+                    }
+                    used += n
+                    i += 2
+                }
+            },
+            Bitmap(bits) => {
+                if list.len(lows) == 0 {
+                    lows = list.filled(65536 + SLACK, 0u16)
+                }
+                let n = extract(mut lows, bits)
+                used = widen_values(mut out, used, list.slice(lows, 0, n), base)
+            },
+        }
+    }
+    list.truncate(mut out, total)
     take out
+}
+
+fn widen_values(mut out: List[u32], start: u64, xs: List[u16], base: u32) -> u64 noalloc {
+    let n = list.len(xs)
+    let zero: Simd[u16, 8] = simd.splat(0u16)
+    let high: Simd[u32, 4] = simd.splat(base)
+    let mut i = 0u64
+    while i + 8 <= n {
+        let block: Simd[u16, 8] = list.lanes(xs, i)
+        let first = simd.shuffle(block, zero, [0, 8, 1, 9, 2, 10, 3, 11])
+        let second = simd.shuffle(block, zero, [4, 12, 5, 13, 6, 14, 7, 15])
+        list.set_lanes(mut out, start + i, (simd.cast(first) : Simd[u32, 4]) | high)
+        list.set_lanes(mut out, start + i + 4, (simd.cast(second) : Simd[u32, 4]) | high)
+        i += 8
+    }
+    while i < n {
+        out[start + i] = base | int.widen(xs[i])
+        i += 1
+    }
+    start + n
 }
 
 type Op: key = Union | Intersection | Difference | Xor
@@ -1353,7 +1455,7 @@ pub fn run_optimize(mut s: Roaring) {
             },
             Array(values) | Run(values) => clone(values),
         }
-        s.chunks[i].values = encode(take values, true)
+        s.chunks[i].values = encode(take values)
         i += 1
     }
 }

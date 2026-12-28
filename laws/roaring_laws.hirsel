@@ -139,6 +139,20 @@ fn sorted_model_covers_container_shapes_and_boundary() -> Result[(), String] {
     check(roaring.from_range(2, 1), [])
     check(result.unwrap(roaring.from_sorted([0, 0, 65536, 65536])), [0, 65536])
     assert(roaring.count(roaring.from_range(0, 0xffffffff)) == 4294967296)
+    // A repeat or a descent at each place in the blocks of eight on both sides of a chunk's end.
+    let mut rising: List[u32] = []
+    for i in 0u32 .. 40 {
+        list.push(mut rising, 65496 + 2 * i)
+    }
+    for i in 1u64 .. 40 {
+        let mut repeated = clone(rising)
+        list.insert(mut repeated, i, rising[i - 1])
+        check(result.unwrap(roaring.from_sorted(repeated)), rising)
+        let mut fallen = clone(rising)
+        fallen[i] = rising[i - 1] - 1
+        assert(result.is_err(roaring.from_sorted(fallen)))
+        assert(option.unwrap(result.err(roaring.from_sorted(fallen))) == i)
+    }
     match roaring.from_sorted([65536, 65535]) {
         Error(1) => Ok(()),
         Ok(..) | Error(..) => Error("descending input accepted"),
