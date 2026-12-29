@@ -565,22 +565,86 @@ fn select_skewed(
     used
 }
 
-// Keeps the values of `left` that are in `right` when `member`, and the others when not.
-fn select_values(
-    mut out: List[u16],
-    left: List[u16],
-    right: List[u16],
-    member: bool,
-) -> u64 noalloc {
+// The values that are in both lists. A block of one meets a block of the other, and the one that ends
+// first moves on, or both do.
+fn common_values(mut out: List[u16], left: List[u16], right: List[u16]) -> u64 noalloc {
     let na = list.len(left)
     let nb = list.len(right)
     if na < 8 || nb < 8 || na > SKEW * nb || nb > SKEW * na {
-        return select_skewed(mut out, left, right, member)
+        return select_skewed(mut out, left, right, true)
     }
-    let other = if member {
-        0u64
-    } else {
-        255
+    let room = list.len(out) - 8
+    let last_i = na - 8
+    let last_j = nb - 8
+    // The bytes of a block with its lanes turned inside each half.
+    let turn1: Simd[u8, 16] = simd.from([2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13])
+    let turn2: Simd[u8, 16] = simd.from([4, 5, 6, 7, 0, 1, 2, 3, 12, 13, 14, 15, 8, 9, 10, 11])
+    let turn3: Simd[u8, 16] = simd.from([6, 7, 4, 5, 2, 3, 0, 1, 14, 15, 12, 13, 10, 11, 8, 9])
+    let mut used = 0u64
+    let mut i = 0u64
+    let mut j = 0u64
+    while i <= last_i && j <= last_j {
+        let x: Simd[u16, 8] = list.lanes(left, i)
+        let y: Simd[u16, 8] = list.lanes(right, j)
+        // Every lane of x meets every lane of y: both orders of the halves of x, against the four
+        // turns of the lanes inside each half of y.
+        let pairs: Simd[u64, 2] = simd.cast(x)
+        let w: Simd[u16, 8] = simd.cast((simd.shuffle(pairs, pairs, [1, 0]) : Simd[u64, 2]))
+        let held: Simd[u8, 16] = simd.cast(y)
+        let y1: Simd[u16, 8] = simd.cast(simd.swizzle(held, turn1))
+        let y2: Simd[u16, 8] = simd.cast(simd.swizzle(held, turn2))
+        let y3: Simd[u16, 8] = simd.cast(simd.swizzle(held, turn3))
+        let near = simd.eq(x, y) | simd.eq(x, y1) | simd.eq(x, y2) | simd.eq(x, y3)
+        let cross = simd.eq(w, y) | simd.eq(w, y1) | simd.eq(w, y2) | simd.eq(w, y3)
+        let far: Simd[u64, 2] = simd.cast(cross)
+        let hits = near | simd.cast((simd.shuffle(far, far, [1, 0]) : Simd[u64, 2]))
+        let keep = simd.bitmask(hits) & 255
+        let row: Simd[u8, 16] = inline.lanes(PACKED, keep << 4)
+        let packed = simd.swizzle((simd.cast(x) : Simd[u8, 16]), row & simd.splat(15))
+        assert(used <= room)
+        list.set_lanes(mut out, used, (simd.cast(packed) : Simd[u16, 8]))
+        used = int.wrapping_add(used, int.widen(int.count_ones(keep)))
+        // Which list moves is hard to predict, so neither choice is a branch.
+        let a = left[i + 7]
+        let b = right[j + 7]
+        i = if a <= b {
+            int.wrapping_add(i, 8)
+        } else {
+            i
+        }
+        j = if b <= a {
+            int.wrapping_add(j, 8)
+        } else {
+            j
+        }
+    }
+    while i < na && j < nb {
+        let a = left[i]
+        let b = right[j]
+        if a == b {
+            out[used] = a
+            used += 1
+        }
+        i += if a <= b {
+            1
+        } else {
+            0
+        }
+        j += if b <= a {
+            1
+        } else {
+            0
+        }
+    }
+    used
+}
+
+// The values of `left` that are not in `right`.
+fn other_values(mut out: List[u16], left: List[u16], right: List[u16]) -> u64 noalloc {
+    let na = list.len(left)
+    let nb = list.len(right)
+    if na < 8 || nb < 8 || na > SKEW * nb || nb > SKEW * na {
+        return select_skewed(mut out, left, right, false)
     }
     let room = list.len(out) - 8
     let mut used = 0u64
@@ -607,7 +671,7 @@ fn select_values(
         let far: Simd[u64, 2] = simd.cast(cross)
         let hits = near | simd.cast((simd.shuffle(far, far, [1, 0]) : Simd[u64, 2]))
         found |= simd.bitmask(hits)
-        let keep = (found ^ other) & live & 255
+        let keep = ~found & live & 255
         let row: Simd[u8, 16] = inline.lanes(PACKED, keep << 4)
         let packed = simd.swizzle((simd.cast(x) : Simd[u8, 16]), row & simd.splat(15))
         assert(used <= room)
@@ -645,7 +709,7 @@ fn select_values(
         let far: Simd[u64, 2] = simd.cast(cross)
         let hits = near | simd.cast((simd.shuffle(far, far, [1, 0]) : Simd[u64, 2]))
         found |= simd.bitmask(hits)
-        let keep = (found ^ other) & 255
+        let keep = ~found & 255
         let row: Simd[u8, 16] = inline.lanes(PACKED, keep << 4)
         let packed = simd.swizzle((simd.cast(x) : Simd[u8, 16]), row & simd.splat(15))
         assert(used <= room)
@@ -665,8 +729,8 @@ fn select_values(
     for _ in 0u64 .. 2 {
         if i < na {
             let x: Simd[u16, 8] = list.lanes(left, i)
-            let keep = (found ^ other) & live
-            let row: Simd[u8, 16] = inline.lanes(PACKED, (keep & 255) << 4)
+            let keep = ~found & live & 255
+            let row: Simd[u8, 16] = inline.lanes(PACKED, keep << 4)
             let packed = simd.swizzle((simd.cast(x) : Simd[u8, 16]), row & simd.splat(15))
             list.set_lanes(mut out, used, (simd.cast(packed) : Simd[u16, 8]))
             used += int.widen(int.count_ones(keep))
@@ -676,7 +740,7 @@ fn select_values(
             live = 255
         }
     }
-    if !member && i < na {
+    if i < na {
         list.copy_from_slice(mut out, used, list.slice(left, i, na))
         used += na - i
     }
@@ -1228,44 +1292,43 @@ fn add_flips(mut out: Roaring, key: u16, take flips: Runs, used: u64) {
 
 fn two_bitmaps(mut out: Roaring, key: u16, a: List[u64], b: List[u64], mode: Op) {
     let mut words: List[u64] = clone(a)
-    let mut at = 0u64
     // One loop for each operation: a choice inside would be made for every block.
     match mode {
-        Union => while at + 16 <= list.len(words) && at + 16 <= list.len(b) {
-            list.set_lanes(mut words, at, four(words, at) | four(b, at))
-            list.set_lanes(mut words, at + 4, four(words, at + 4) | four(b, at + 4))
-            list.set_lanes(mut words, at + 8, four(words, at + 8) | four(b, at + 8))
-            list.set_lanes(mut words, at + 12, four(words, at + 12) | four(b, at + 12))
-            at += 16
+        Union => for i in 0u64 .. 128 {
+            let x: Simd[u64, 4] = list.lanes(a, i * 8)
+            let y: Simd[u64, 4] = list.lanes(b, i * 8)
+            list.set_lanes(mut words, i * 8, x | y)
+            let x: Simd[u64, 4] = list.lanes(a, i * 8 + 4)
+            let y: Simd[u64, 4] = list.lanes(b, i * 8 + 4)
+            list.set_lanes(mut words, i * 8 + 4, x | y)
         },
-        Intersection => while at + 16 <= list.len(words) && at + 16 <= list.len(b) {
-            list.set_lanes(mut words, at, four(words, at) & four(b, at))
-            list.set_lanes(mut words, at + 4, four(words, at + 4) & four(b, at + 4))
-            list.set_lanes(mut words, at + 8, four(words, at + 8) & four(b, at + 8))
-            list.set_lanes(mut words, at + 12, four(words, at + 12) & four(b, at + 12))
-            at += 16
+        Intersection => for i in 0u64 .. 128 {
+            let x: Simd[u64, 4] = list.lanes(a, i * 8)
+            let y: Simd[u64, 4] = list.lanes(b, i * 8)
+            list.set_lanes(mut words, i * 8, x & y)
+            let x: Simd[u64, 4] = list.lanes(a, i * 8 + 4)
+            let y: Simd[u64, 4] = list.lanes(b, i * 8 + 4)
+            list.set_lanes(mut words, i * 8 + 4, x & y)
         },
-        Difference => while at + 16 <= list.len(words) && at + 16 <= list.len(b) {
-            list.set_lanes(mut words, at, four(words, at) & ~four(b, at))
-            list.set_lanes(mut words, at + 4, four(words, at + 4) & ~four(b, at + 4))
-            list.set_lanes(mut words, at + 8, four(words, at + 8) & ~four(b, at + 8))
-            list.set_lanes(mut words, at + 12, four(words, at + 12) & ~four(b, at + 12))
-            at += 16
+        Difference => for i in 0u64 .. 128 {
+            let x: Simd[u64, 4] = list.lanes(a, i * 8)
+            let y: Simd[u64, 4] = list.lanes(b, i * 8)
+            list.set_lanes(mut words, i * 8, x & ~y)
+            let x: Simd[u64, 4] = list.lanes(a, i * 8 + 4)
+            let y: Simd[u64, 4] = list.lanes(b, i * 8 + 4)
+            list.set_lanes(mut words, i * 8 + 4, x & ~y)
         },
-        Xor => while at + 16 <= list.len(words) && at + 16 <= list.len(b) {
-            list.set_lanes(mut words, at, four(words, at) ^ four(b, at))
-            list.set_lanes(mut words, at + 4, four(words, at + 4) ^ four(b, at + 4))
-            list.set_lanes(mut words, at + 8, four(words, at + 8) ^ four(b, at + 8))
-            list.set_lanes(mut words, at + 12, four(words, at + 12) ^ four(b, at + 12))
-            at += 16
+        Xor => for i in 0u64 .. 128 {
+            let x: Simd[u64, 4] = list.lanes(a, i * 8)
+            let y: Simd[u64, 4] = list.lanes(b, i * 8)
+            list.set_lanes(mut words, i * 8, x ^ y)
+            let x: Simd[u64, 4] = list.lanes(a, i * 8 + 4)
+            let y: Simd[u64, 4] = list.lanes(b, i * 8 + 4)
+            list.set_lanes(mut words, i * 8 + 4, x ^ y)
         },
     }
     let total = count_bits(words)
     add_bits(mut out, key, take words, total)
-}
-
-fn four(words: List[u64], at: u64) -> Simd[u64, 4] noalloc {
-    list.lanes(words, at)
 }
 
 // Only the words that the runs reach are counted. `size` is for the bitmap and `width` for the runs.
@@ -1494,20 +1557,37 @@ fn put_bits(mut words: List[u64], xs: List[u16]) noalloc {
 }
 
 fn count_bits(words: List[u64]) -> u64 noalloc {
-    let mut total = 0u64
-    let mut at = 0u64
-    while at + 8 <= list.len(words) {
-        total = int.wrapping_add(total, ones(words[at]))
-        total = int.wrapping_add(total, ones(words[at + 1]))
-        total = int.wrapping_add(total, ones(words[at + 2]))
-        total = int.wrapping_add(total, ones(words[at + 3]))
-        total = int.wrapping_add(total, ones(words[at + 4]))
-        total = int.wrapping_add(total, ones(words[at + 5]))
-        total = int.wrapping_add(total, ones(words[at + 6]))
-        total = int.wrapping_add(total, ones(words[at + 7]))
-        at += 8
+    // How many bits are set in each value of four bits.
+    let ones: Simd[u8, 16] = simd.from([0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4])
+    let low: Simd[u8, 32] = simd.splat(15)
+    let mut sums: Simd[u64, 4] = simd.splat(0)
+    assert(list.len(words) == 1024)
+    for i in 0u64 .. 64 {
+        let a: Simd[u64, 4] = list.lanes(words, i * 16)
+        let b: Simd[u64, 4] = list.lanes(words, i * 16 + 4)
+        let c: Simd[u64, 4] = list.lanes(words, i * 16 + 8)
+        let d: Simd[u64, 4] = list.lanes(words, i * 16 + 12)
+        let in_a = simd.wrapping_add(
+            simd.swizzle(ones, simd.cast(a) & low),
+            simd.swizzle(ones, simd.cast(a >> 4) & low),
+        )
+        let in_b = simd.wrapping_add(
+            simd.swizzle(ones, simd.cast(b) & low),
+            simd.swizzle(ones, simd.cast(b >> 4) & low),
+        )
+        let in_c = simd.wrapping_add(
+            simd.swizzle(ones, simd.cast(c) & low),
+            simd.swizzle(ones, simd.cast(c >> 4) & low),
+        )
+        let in_d = simd.wrapping_add(
+            simd.swizzle(ones, simd.cast(d) & low),
+            simd.swizzle(ones, simd.cast(d >> 4) & low),
+        )
+        let held = simd.wrapping_add(simd.wrapping_add(in_a, in_b), simd.wrapping_add(in_c, in_d))
+        sums = simd.wrapping_add(sums, simd.sad_u8(held, simd.splat(0)))
     }
-    total
+    let two = simd.wrapping_add(simd.low(sums), simd.high(sums))
+    int.wrapping_add(simd.extract(two, 0), simd.extract(two, 1))
 }
 
 fn ones(word: u64) -> u64 noalloc {
@@ -1772,11 +1852,11 @@ fn two_arrays(mut out: Roaring, key: u16, a: List[u16], b: List[u16], mode: Op) 
     )
     let used = match mode {
         Intersection => if na <= nb {
-            select_values(mut values, a, b, true)
+            common_values(mut values, a, b)
         } else {
-            select_values(mut values, b, a, true)
+            common_values(mut values, b, a)
         },
-        Difference => select_values(mut values, a, b, false),
+        Difference => other_values(mut values, a, b),
         Union => merge_values(mut values, a, b, false),
         Xor => merge_values(mut values, a, b, true),
     }

@@ -155,6 +155,11 @@ fn sorted_model_covers_container_shapes_and_boundary() -> Result[(), String] {
     let whole = steps(65536, 1, false, 0)
     compare(whole, shape(2, 3))
     compare(shape(2, 3), whole)
+    // Two bitmaps that differ in both directions, one of them empty in the last words.
+    let low = steps(20000, 4, false, 7)
+    let high = steps(20000, 4, true, 11)
+    compare(low, high)
+    compare(high, low)
     // Cover the lane, inline storage and combined stack merge boundaries, plus skewed inputs.
     let lengths: List[u64] = [1, 7, 8, 9, 15, 16, 17, 23, 24, 25, 60, 700]
     for l in lengths {
@@ -166,6 +171,8 @@ fn sorted_model_covers_container_shapes_and_boundary() -> Result[(), String] {
             }
         }
     }
+    // A list that ends before the first eight values of a longer one.
+    compare(steps(60, 30, false, 7), steps(16, 4, false, 11))
     // Runs beside runs, single values and a bitmap, on both sides of 64 flips and of 32 values.
     let sizes: List[u32] = [1, 16, 31, 32, 33]
     for l in sizes {
