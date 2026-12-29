@@ -9,6 +9,7 @@ pkg_v1.Package(
     charge: ChargeV1,
     sources: [
         ("intern.hirsel", "intern"),
+        ("packed.hirsel", "packed"),
         ("ring.hirsel", "ring"),
         ("lru.hirsel", "lru"),
         ("dlist.hirsel", "dlist"),
@@ -22,6 +23,7 @@ pkg_v1.Package(
     tests: Some(Tests(
         sources: [
             ("laws/intern_laws.hirsel", "intern_laws"),
+            ("laws/packed_laws.hirsel", "packed_laws"),
             ("laws/ring_laws.hirsel", "ring_laws"),
             ("laws/lru_laws.hirsel", "lru_laws"),
             ("laws/golang_lru_laws.hirsel", "golang_lru_laws"),

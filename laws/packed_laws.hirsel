@@ -1,0 +1,87 @@
+@test
+fn retained_ids_follow_moved_values_and_reject_reuse() {
+    let mut p: packed.Packed[String] = packed.with_capacity(1)
+    assert(packed.len(p) == 0 && list.is_empty(packed.values(p)))
+    assert(packed.remove(mut p, "") == None && packed.id(p, "") == None)
+    assert(packed.insert(mut p, "", "empty") == None)
+    let old = option.unwrap(packed.id(p, ""))
+    let _ = packed.insert(mut p, "Å", "two")
+    let _ = packed.insert(mut p, "Ångström", "three")
+    let last = option.unwrap(packed.id(p, "Ångström"))
+    assert(packed.insert(mut p, "", "one") == Some("empty"))
+    assert(packed.id(p, "") == Some(old))
+    assert(packed.values(p) == ["one", "two", "three"])
+    assert(packed.remove(mut p, "") == Some("one"))
+    assert(packed.values(p) == ["three", "two"])
+    assert(packed.insert(mut p, "", "new") == None)
+    assert(packed.id(p, "") != Some(old))
+    assert(option.is_none(packed.get_id(p, old)))
+    assert(packed.replace_id(mut p, old, "bad") == Error("bad"))
+    assert(option.unwrap(packed.get_id(p, last)) == "three")
+    assert(packed.replace_id(mut p, last, "moved") == Ok("three"))
+    assert(packed.values(p) == ["moved", "two", "new"])
+    let mut other: packed.Packed[String] = packed.new()
+    let _ = packed.insert(mut other, "", "other")
+    assert(option.is_none(packed.get_id(p, option.unwrap(packed.id(other, "")))))
+    let mut order: List[(String, String)] = []
+    packed.for_each(
+        p,
+        scoped fn(k, v) {
+            list.push(mut order, (string.from(k), string.from(v)))
+        },
+    )
+    assert(order == [("Å", "two"), ("Ångström", "moved"), ("", "new")])
+}
+
+@test
+fn ordered_entries_and_column_match_after_churn() {
+    let mut p: packed.Packed[u64] = packed.new()
+    let mut model: Map[String, u64] = map.new()
+    let mut rng = std.rand.new(51, 1)
+    for i in 0u64 .. 2048 {
+        let word = std.rand.next(mut rng)
+        let k = "member/\(word % 61)"
+        let old = option.copied(map.get(model, k))
+        if word % 3 == 0 {
+            assert(packed.remove(mut p, k) == old)
+            let _ = map.remove(mut model, k)
+        } else {
+            assert(packed.insert(mut p, k, i) == old)
+            map.insert(mut model, clone(k), i)
+        }
+        let mut want: List[(String, u64)] = []
+        let mut got: List[(String, u64)] = []
+        let mut seen: Map[u64, bool] = map.new()
+        for (key, value) in model {
+            assert(option.copied(packed.get(p, key)) == Some(value))
+            list.push(mut want, (clone(key), value))
+            map.insert(mut seen, value, true)
+        }
+        packed.for_each(
+            p,
+            scoped fn(key, value) {
+                list.push(mut got, (clone(key), value))
+            },
+        )
+        assert(want == got && packed.len(p) == map.len(model))
+        for value in packed.values(p) {
+            assert(map.remove(mut seen, value) == Some(true))
+        }
+        assert(map.is_empty(seen))
+    }
+}
+
+@test
+fn changing_names_hold_at_most_four_live_values() {
+    let mut p: packed.Packed[Inline[u64, 512]] = packed.new()
+    let mut prefix = string.new()
+    std.string.push_repeat(mut prefix, "x", 4096)
+    for i in 0u64 .. 70000 {
+        let k = "\(prefix)/\(i)"
+        let _ = packed.insert(mut p, k, [i; 512])
+        if i >= 3 {
+            assert(option.unwrap(packed.remove(mut p, "\(prefix)/\(i - 3)"))[511] == i - 3)
+        }
+        assert(packed.len(p) <= 3 && option.unwrap(packed.get(p, k))[0] == i)
+    }
+}

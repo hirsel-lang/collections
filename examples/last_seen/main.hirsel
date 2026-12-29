@@ -1,0 +1,36 @@
+fn active(users: collections.packed.Packed[u64], now: u64) -> u64 noalloc {
+    let first = int.saturating_sub(now, 299)
+    let mut count = 0u64
+    for seen in collections.packed.values(users) {
+        if seen >= first {
+            count += 1
+        }
+    }
+    count
+}
+
+pub fn main(argv: Args, out: Stdout) -> Result[(), String] waits {
+    let mut users: collections.packed.Packed[u64] = collections.packed.new()
+    let mut now = 0u64
+    let mut i = 0u64
+    while i < args.len(argv) {
+        let Some(arg) = args.get(argv, i) else {
+            return Error("missing second")
+        }
+        let tick = int.parse_uint(arg, 10) ?=> |_| "expected a nonnegative second"
+        if tick < now {
+            return Error("events must be in time order")
+        }
+        now = tick
+        let Some(name) = args.get(argv, i + 1) else {
+            return Error("expected a name or ? after the second")
+        }
+        if name == "?" {
+            stdout.write(out, "\(now) \(active(users, now))\n") ?=> |_| "cannot write count"
+        } else {
+            let _ = collections.packed.insert(mut users, name, now)
+        }
+        i += 2
+    }
+    Ok(())
+}

@@ -1,0 +1,141 @@
+//! String keys and a contiguous column of live values.
+//! The name index owns each key. A slot points into the column while live
+//! and links to the next vacant slot otherwise. Only live slots issue IDs.
+
+pub opaque type Id: key {
+    slot: u64,
+    token: Unique,
+}
+
+type Slot {
+    pos: u64,
+    token: Unique,
+}
+
+pub opaque type Packed[T] {
+    names: Map[String, u64],
+    slots: List[Slot],
+    free: u64,
+    owners: List[u64],
+    data: List[T],
+}
+
+/// An empty table with no allocated storage.
+pub fn new[T]() -> Packed[T] noalloc {
+    Packed(
+        names: map.new(),
+        slots: list.new(),
+        free: int.U64_MAX,
+        owners: list.new(),
+        data: list.new(),
+    )
+}
+
+/// Reserve for n simultaneously live names. The table grows as needed.
+pub fn with_capacity[T](n: u64) -> Packed[T] {
+    let mut names: Map[String, u64] = map.new()
+    map.reserve(mut names, n)
+    Packed(
+        names: take names,
+        slots: list.with_capacity(n),
+        free: int.U64_MAX,
+        owners: list.with_capacity(n),
+        data: list.with_capacity(n),
+    )
+}
+
+pub fn len[T](p: Packed[T]) -> u64 noalloc {
+    list.len(p.data)
+}
+
+/// Lend the packed column in O(1). Inserts append, replacements stay put,
+/// and removal fills its hole with the last value. Positions are transient.
+pub fn values[T](p: Packed[T]) -> View[List[T]] in p noalloc {
+    view p.data
+}
+
+/// IDs belong to one table and survive moves until their key is removed.
+pub fn id[T](p: Packed[T], name: String) -> Option[Id] noalloc {
+    let slot = option.copied(map.get(p.names, name))?
+    Some(Id(slot, token: p.slots[slot].token))
+}
+
+fn position[T](p: Packed[T], h: Id) -> Option[u64] noalloc {
+    let slot = list.get(p.slots, h.slot)?
+    if slot.token == h.token {
+        Some(slot.pos)
+    } else {
+        None
+    }
+}
+
+/// A stale ID or an ID from another table returns None.
+pub fn get_id[T](p: Packed[T], h: Id) -> Option[View[T]] in p noalloc {
+    list.get(p.data, position(p, h)?)
+}
+
+pub fn get[T](p: Packed[T], name: String) -> Option[View[T]] in p noalloc {
+    let slot = map.get(p.names, name)?
+    list.get(p.data, p.slots[slot].pos)
+}
+
+/// Replace by retained ID. Return the old value or the unused input on a stale ID.
+pub fn replace_id[T](mut p: Packed[T], h: Id, take value: T) -> Result[T, T] {
+    let Some(pos) = position(p, h) else {
+        return Error(take value)
+    }
+    Ok(list.set(mut p.data, pos, take value))
+}
+
+/// Insert a new name or replace its value, returning the previous value.
+/// Copy the name only on insertion.
+pub fn insert[T](mut p: Packed[T], name: String, take value: T) -> Option[T] {
+    if let Some(slot) = map.get(p.names, name) {
+        let pos = p.slots[slot].pos
+        return Some(list.set(mut p.data, pos, take value))
+    }
+    let key = string.from(name)
+    list.reserve(mut p.data, 1)
+    list.reserve(mut p.owners, 1)
+    let fresh = p.free == int.U64_MAX
+    let slot = if fresh {
+        list.reserve(mut p.slots, 1)
+        list.len(p.slots)
+    } else {
+        p.free
+    }
+    map.insert(mut p.names, take key, slot)
+    let pos = list.len(p.data)
+    if fresh {
+        list.push(mut p.slots, Slot(pos, token: unique.new()))
+    } else {
+        p.free = p.slots[slot].pos
+        p.slots[slot].pos = pos
+    }
+    list.push(mut p.owners, slot)
+    list.push(mut p.data, take value)
+    None
+}
+
+/// Drop the name and recycle its slot with a fresh identity. Retained
+/// storage tracks the peak live count, independent of the number of erases.
+pub fn remove[T](mut p: Packed[T], name: String) -> Option[T] {
+    let slot = map.remove(mut p.names, name)?
+    let pos = p.slots[slot].pos
+    p.slots[slot] = Slot(pos: p.free, token: unique.new())
+    p.free = slot
+    let _ = list.swap_remove(mut p.owners, pos)
+    if pos < list.len(p.owners) {
+        let moved = p.owners[pos]
+        p.slots[moved].pos = pos
+    }
+    Some(list.swap_remove(mut p.data, pos))
+}
+
+/// Visit borrowed entries in insertion order. Removing and reinserting a
+/// name puts it at the end. Use values for scans that need no keys or order.
+pub fn for_each[T](p: Packed[T], visit: scoped fn(String, T)) {
+    for (name, slot) in p.names {
+        visit(name, p.data[p.slots[slot].pos])
+    }
+}
