@@ -9,7 +9,8 @@ Use `std.bitset` for a dense bounded domain. Choose `collections.roaring` for
 sparse u32 ordinals, long runs, or a mixture of sparse and dense regions.
 Each high 16-bit key selects a sorted array of up to 4096 low values or a
 1024-word bitmap. Call `run_optimize(mut set)` after building to compress
-contiguous values into runs when smaller.
+contiguous values into runs when smaller. A result shares
+each bitmap it takes over unchanged instead of copying it.
 
 `from_sorted(values)` borrows an ascending list, coalesces duplicates and
 returns the first descending index on error. `from_range(first, last)` includes

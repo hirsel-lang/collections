@@ -18,7 +18,7 @@ type SmallArray = Inline[u16, 16]
 type Container: shareable + send =
     Array(List[u16])
     | Small(SmallArray)
-    | Bitmap(List[u64])
+    | Bitmap(Arc[List[u64]])
     | Run(Runs)
 
 type Chunk: shareable + send {
@@ -183,7 +183,7 @@ pub fn from_sorted(values: List[u32]) -> Result[Roaring, u64] {
         let values = if used > 4096 {
             let mut bits: List[u64] = list.filled(1024, 0u64)
             put_bits(mut bits, list.slice(lows, 0, used))
-            Bitmap(take bits)
+            Bitmap(arc.new(take bits))
         } else if used <= 16 {
             small_array(lows)
         } else {
@@ -1106,7 +1106,7 @@ fn add_array(mut out: Roaring, key: u16, take values: List[u16], used: u64) {
     if used > 4096 {
         let mut bits: List[u64] = list.filled(1024, 0u64)
         put_bits(mut bits, list.slice(values, 0, used))
-        append(mut out, key, Bitmap(take bits), used)
+        append(mut out, key, Bitmap(arc.new(take bits)), used)
     } else if used > 0 && used <= 16 {
         append(mut out, key, small_array(values), used)
     } else if used > 0 {
@@ -1116,7 +1116,7 @@ fn add_array(mut out: Roaring, key: u16, take values: List[u16], used: u64) {
 
 fn add_bits(mut out: Roaring, key: u16, take bits: List[u64], n: u64) {
     if n > 4096 {
-        append(mut out, key, Bitmap(take bits), n)
+        append(mut out, key, Bitmap(arc.new(take bits)), n)
     } else if n > 0 {
         let mut values = blank(n)
         let used = extract(mut values, 0, bits, 0, 65536, 0)
@@ -1130,7 +1130,7 @@ fn add_flips(mut out: Roaring, key: u16, take flips: Runs, used: u64) {
     if used < order.min(n, 4096) {
         append(mut out, key, Run(trim(take flips, used)), n)
     } else if n > 4096 {
-        append(mut out, key, Bitmap(run_bits(runs)), n)
+        append(mut out, key, Bitmap(arc.new(run_bits(runs))), n)
     } else if n > 0 {
         let mut values = blank(n)
         let used = expand(mut values, runs)
@@ -1139,28 +1139,45 @@ fn add_flips(mut out: Roaring, key: u16, take flips: Runs, used: u64) {
 }
 
 fn two_bitmaps(mut out: Roaring, key: u16, a: List[u64], b: List[u64], mode: Op) {
-    let mut words: List[u64] = list.with_capacity(1024)
+    let mut words: List[u64] = clone(a)
+    let mut at = 0u64
     // One loop for each operation: a choice inside would be made for every block.
     match mode {
-        Union => for i in 0u64 .. 256 {
-            let z: Simd[u64, 4] = list.lanes(a, 4 * i) | list.lanes(b, 4 * i)
-            list.put_lanes(mut words, z, 4)
+        Union => while at + 16 <= list.len(words) && at + 16 <= list.len(b) {
+            list.set_lanes(mut words, at, four(words, at) | four(b, at))
+            list.set_lanes(mut words, at + 4, four(words, at + 4) | four(b, at + 4))
+            list.set_lanes(mut words, at + 8, four(words, at + 8) | four(b, at + 8))
+            list.set_lanes(mut words, at + 12, four(words, at + 12) | four(b, at + 12))
+            at += 16
         },
-        Intersection => for i in 0u64 .. 256 {
-            let z: Simd[u64, 4] = list.lanes(a, 4 * i) & list.lanes(b, 4 * i)
-            list.put_lanes(mut words, z, 4)
+        Intersection => while at + 16 <= list.len(words) && at + 16 <= list.len(b) {
+            list.set_lanes(mut words, at, four(words, at) & four(b, at))
+            list.set_lanes(mut words, at + 4, four(words, at + 4) & four(b, at + 4))
+            list.set_lanes(mut words, at + 8, four(words, at + 8) & four(b, at + 8))
+            list.set_lanes(mut words, at + 12, four(words, at + 12) & four(b, at + 12))
+            at += 16
         },
-        Difference => for i in 0u64 .. 256 {
-            let z: Simd[u64, 4] = list.lanes(a, 4 * i) & ~list.lanes(b, 4 * i)
-            list.put_lanes(mut words, z, 4)
+        Difference => while at + 16 <= list.len(words) && at + 16 <= list.len(b) {
+            list.set_lanes(mut words, at, four(words, at) & ~four(b, at))
+            list.set_lanes(mut words, at + 4, four(words, at + 4) & ~four(b, at + 4))
+            list.set_lanes(mut words, at + 8, four(words, at + 8) & ~four(b, at + 8))
+            list.set_lanes(mut words, at + 12, four(words, at + 12) & ~four(b, at + 12))
+            at += 16
         },
-        Xor => for i in 0u64 .. 256 {
-            let z: Simd[u64, 4] = list.lanes(a, 4 * i) ^ list.lanes(b, 4 * i)
-            list.put_lanes(mut words, z, 4)
+        Xor => while at + 16 <= list.len(words) && at + 16 <= list.len(b) {
+            list.set_lanes(mut words, at, four(words, at) ^ four(b, at))
+            list.set_lanes(mut words, at + 4, four(words, at + 4) ^ four(b, at + 4))
+            list.set_lanes(mut words, at + 8, four(words, at + 8) ^ four(b, at + 8))
+            list.set_lanes(mut words, at + 12, four(words, at + 12) ^ four(b, at + 12))
+            at += 16
         },
     }
     let total = count_bits(words)
     add_bits(mut out, key, take words, total)
+}
+
+fn four(words: List[u64], at: u64) -> Simd[u64, 4] noalloc {
+    list.lanes(words, at)
 }
 
 // Only the words that the runs reach are counted. `size` is for the bitmap and `width` for the runs.
@@ -1168,7 +1185,7 @@ fn two_bitmaps(mut out: Roaring, key: u16, a: List[u64], b: List[u64], mode: Op)
 fn bitmap_runs(
     mut out: Roaring,
     key: u16,
-    bits: List[u64],
+    bits: Arc[List[u64]],
     size: u64,
     flips: Runs,
     width: u64,
@@ -1179,10 +1196,10 @@ fn bitmap_runs(
         let absent = if mode == Intersection {
             0u64
         } else {
-            0xffffffffffffffff
+            ALL
         }
         if mode == Intersection && width == 65536 {
-            append(mut out, key, Bitmap(clone(bits)), size)
+            append(mut out, key, Bitmap(arc.share(bits)), size)
             return
         }
         // The least that can be left. Above 4096 the result is a bitmap, counted while it is copied.
@@ -1194,7 +1211,7 @@ fn bitmap_runs(
         if least > 4096 {
             let mut words: List[u64] = list.filled(1024, 0u64)
             let total = copy_runs(mut words, bits, flips, absent)
-            append(mut out, key, Bitmap(take words), total)
+            append(mut out, key, Bitmap(arc.new(take words)), total)
             return
         }
         let common = common_runs(bits, flips)
@@ -1217,10 +1234,10 @@ fn bitmap_runs(
         }
         let mut words: List[u64] = list.filled(1024, 0u64)
         let _ = copy_runs(mut words, bits, flips, absent)
-        append(mut out, key, Bitmap(take words), total)
+        append(mut out, key, Bitmap(arc.new(take words)), total)
         return
     }
-    let mut words = clone(bits)
+    let mut words: List[u64] = clone(bits)
     let common = change_runs(mut words, flips, mode)
     let total = match mode {
         Union => size + width - common,
@@ -1228,6 +1245,15 @@ fn bitmap_runs(
         Difference | Intersection => size - common,
     }
     add_bits(mut out, key, take words, total)
+}
+
+const ALL: u64 = 0xffffffffffffffff
+
+// The first and last word of the run that starts at flip `i`, and the bits of each it holds.
+fn edges(flips: Runs, i: u64) -> (u64, u64, u64, u64) noalloc {
+    let from: u64 = int.widen(flips[i])
+    let end = flip_at(flips, i + 1) - 1
+    (from >> 6, end >> 6, ALL << (from & 63), ALL >> (63 - (end & 63)))
 }
 
 // The bits of word `i` from position `from` up to `to`, where the word holds some of them.
@@ -1246,10 +1272,14 @@ fn common_runs(words: List[u64], flips: Runs) -> u64 noalloc {
     let mut common = 0u64
     let mut i = 0u64
     while i < list.len(flips) {
-        let from: u64 = int.widen(flips[i])
-        let to = flip_at(flips, i + 1)
-        for at in from >> 6 .. ((to - 1) >> 6) + 1 {
-            common += int.widen(int.count_ones(words[at] & span(at, from, to)))
+        let (from, to, head, tail) = edges(flips, i)
+        if from == to {
+            common += ones(words[from] & head & tail)
+        } else {
+            common += ones(words[from] & head) + ones(words[to] & tail)
+            for at in from + 1 .. to {
+                common += ones(words[at])
+            }
         }
         i += 2
     }
@@ -1261,16 +1291,31 @@ fn copy_runs(mut words: List[u64], bits: List[u64], flips: Runs, absent: u64) ->
     let mut total = 0u64
     let mut i = 0u64
     while i < list.len(flips) {
-        let from: u64 = int.widen(flips[i])
-        let to = flip_at(flips, i + 1)
-        for at in from >> 6 .. ((to - 1) >> 6) + 1 {
-            let copied = (bits[at] ^ absent) & span(at, from, to)
-            words[at] |= copied
-            total = int.wrapping_add(total, int.widen(int.count_ones(copied)))
+        let (from, to, head, tail) = edges(flips, i)
+        if from == to {
+            total += copy_word(mut words, bits, from, absent, head & tail)
+        } else {
+            total += copy_word(mut words, bits, from, absent, head)
+            for at in from + 1 .. to {
+                total += copy_word(mut words, bits, at, absent, ALL)
+            }
+            total += copy_word(mut words, bits, to, absent, tail)
         }
         i += 2
     }
     total
+}
+
+fn copy_word(
+    mut words: List[u64],
+    bits: List[u64],
+    at: u64,
+    absent: u64,
+    marked: u64,
+) -> u64 noalloc {
+    let copied = (bits[at] ^ absent) & marked
+    words[at] |= copied
+    ones(copied)
 }
 
 // Sets the bits in the runs for a union, clears them for a difference and flips them for xor.
@@ -1279,27 +1324,36 @@ fn change_runs(mut words: List[u64], flips: Runs, mode: Op) -> u64 noalloc {
     let clear = if mode == Xor {
         0u64
     } else {
-        0xffffffffffffffff
+        ALL
     }
     let flip = if mode == Difference {
         0u64
     } else {
-        0xffffffffffffffff
+        ALL
     }
     let mut common = 0u64
     let mut i = 0u64
     while i < list.len(flips) {
-        let from: u64 = int.widen(flips[i])
-        let to = flip_at(flips, i + 1)
-        for at in from >> 6 .. ((to - 1) >> 6) + 1 {
-            let old = words[at]
-            let bits = span(at, from, to)
-            common += int.widen(int.count_ones(old & bits))
-            words[at] = (old & ~(bits & clear)) ^ (bits & flip)
+        let (from, to, head, tail) = edges(flips, i)
+        if from == to {
+            common += change_word(mut words, from, head & tail, clear, flip)
+        } else {
+            common += change_word(mut words, from, head, clear, flip)
+            for at in from + 1 .. to {
+                common += change_word(mut words, at, ALL, clear, flip)
+            }
+            common += change_word(mut words, to, tail, clear, flip)
         }
         i += 2
     }
     common
+}
+
+// Changes the marked bits of one word, and returns how many of them were set.
+fn change_word(mut words: List[u64], at: u64, marked: u64, clear: u64, flip: u64) -> u64 noalloc {
+    let old = words[at]
+    words[at] = (old & ~(marked & clear)) ^ (marked & flip)
+    ones(old & marked)
 }
 
 // Copies the values whose bit differs from `absent`.
@@ -1353,10 +1407,23 @@ fn put_bits(mut words: List[u64], xs: List[u16]) noalloc {
 
 fn count_bits(words: List[u64]) -> u64 noalloc {
     let mut total = 0u64
-    for word in words {
-        total = int.wrapping_add(total, int.widen(int.count_ones(word)))
+    let mut at = 0u64
+    while at + 8 <= list.len(words) {
+        total = int.wrapping_add(total, ones(words[at]))
+        total = int.wrapping_add(total, ones(words[at + 1]))
+        total = int.wrapping_add(total, ones(words[at + 2]))
+        total = int.wrapping_add(total, ones(words[at + 3]))
+        total = int.wrapping_add(total, ones(words[at + 4]))
+        total = int.wrapping_add(total, ones(words[at + 5]))
+        total = int.wrapping_add(total, ones(words[at + 6]))
+        total = int.wrapping_add(total, ones(words[at + 7]))
+        at += 8
     }
     total
+}
+
+fn ones(word: u64) -> u64 noalloc {
+    int.widen(int.count_ones(word))
 }
 
 // Sets the bits for a union, clears them for a difference, flips them for xor and leaves them for an
@@ -1399,7 +1466,7 @@ fn array_bitmap(
         add_array(mut out, key, take values, used)
         return
     }
-    let mut words = clone(bits)
+    let mut words: List[u64] = clone(bits)
     let n = list.len(xs)
     let total = if mode == Union && n > 1024 {
         put_bits(mut words, xs)
@@ -1415,6 +1482,12 @@ fn array_bitmap(
 }
 
 fn two_runs(mut out: Roaring, key: u16, a: Runs, b: Runs, mode: Op) {
+    if list.len(a) + list.len(b) <= 64 {
+        let mut held: Inline[u16, 64] = [0; 64]
+        let used = short_runs(mut held, a, b, mode)
+        add_flips(mut out, key, clone(list.slice(inline.as_list(held), 0, used)), used)
+        return
+    }
     let mut flips = blank(list.len(a) + list.len(b))
     let used = if mode == Xor {
         merge_values(mut flips, a, b, true)
@@ -1424,6 +1497,59 @@ fn two_runs(mut out: Roaring, key: u16, a: Runs, b: Runs, mode: Op) {
         splice(mut flips, b, a, mode, true)
     }
     add_flips(mut out, key, take flips, used)
+}
+
+// Visits the flips of both in order, and keeps those where the outcome changes.
+fn short_runs(mut held: Inline[u16, 64], a: Runs, b: Runs, mode: Op) -> u64 noalloc {
+    // Bit 1 is the outcome inside `a` alone, bit 2 inside `b` alone, bit 3 inside both.
+    let outcomes = match mode {
+        Union => 14u64,
+        Intersection => 8,
+        Difference => 2,
+        Xor => 6,
+    }
+    let mut used = 0u64
+    let mut i = 0u64
+    let mut j = 0u64
+    while i < list.len(a) || j < list.len(b) {
+        let x = flip_at(a, i)
+        let y = flip_at(b, j)
+        held[used & 63] = int.truncate(order.min(x, y))
+        i += if x <= y {
+            1u64
+        } else {
+            0
+        }
+        j += if y <= x {
+            1u64
+        } else {
+            0
+        }
+        used += (outcomes >> ((i & 1) | (j & 1) << 1) ^ used) & 1
+    }
+    used
+}
+
+// The flips of at most 32 values.
+fn short_flips(mut held: Inline[u16, 64], values: List[u16]) -> u64 noalloc {
+    let mut used = 0u64
+    let mut end = 65536u64
+    for x in values {
+        let value: u64 = int.widen(x)
+        if value == end {
+            used -= 1
+        }
+        held[used & 63] = x
+        used += if value == end {
+            0u64
+        } else {
+            1
+        }
+        end = value + 1
+        held[used & 63] = int.truncate(end)
+        used += 1
+    }
+    used - (end >> 16 & order.min(used, 1))
 }
 
 fn array_runs(mut out: Roaring, key: u16, xs: List[u16], flips: Runs, mode: Op, reversed: bool) {
@@ -1480,6 +1606,12 @@ fn array_runs(mut out: Roaring, key: u16, xs: List[u16], flips: Runs, mode: Op, 
         (0, list.len(xs))
     }
     let near = list.slice(xs, from, to)
+    if list.len(near) <= 32 {
+        let mut singles: Inline[u16, 64] = [0; 64]
+        let used = short_flips(mut singles, near)
+        two_runs(mut out, key, flips, list.slice(inline.as_list(singles), 0, used), mode)
+        return
+    }
     let mut singles = blank(2 * list.len(near))
     let used = flips_of(mut singles, near)
     two_runs(mut out, key, flips, list.slice(singles, 0, used), mode)
