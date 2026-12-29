@@ -1103,6 +1103,22 @@ fn bitmap_runs(
         } else {
             0xffffffffffffffff
         }
+        if mode == Intersection && width == 65536 {
+            append(mut out, key, Bitmap(clone(bits)), size)
+            return
+        }
+        // The least that can be left. Above 4096 the result is a bitmap, counted while it is copied.
+        let least = if mode == Intersection {
+            int.saturating_sub(size + width, 65536)
+        } else {
+            int.saturating_sub(width, size)
+        }
+        if least > 4096 {
+            let mut words: List[u64] = list.filled(1024, 0u64)
+            let total = copy_runs(mut words, bits, flips, absent)
+            append(mut out, key, Bitmap(take words), total)
+            return
+        }
         let common = common_runs(bits, flips)
         let total = if mode == Intersection {
             common
@@ -1122,7 +1138,7 @@ fn bitmap_runs(
             return
         }
         let mut words: List[u64] = list.filled(1024, 0u64)
-        copy_runs(mut words, bits, flips, absent)
+        let _ = copy_runs(mut words, bits, flips, absent)
         append(mut out, key, Bitmap(take words), total)
         return
     }
@@ -1162,17 +1178,21 @@ fn common_runs(words: List[u64], flips: Runs) -> u64 noalloc {
     common
 }
 
-// Sets the bits in the runs that differ from `absent`.
-fn copy_runs(mut words: List[u64], bits: List[u64], flips: Runs, absent: u64) noalloc {
+// Sets the bits in the runs that differ from `absent`, and returns their number.
+fn copy_runs(mut words: List[u64], bits: List[u64], flips: Runs, absent: u64) -> u64 noalloc {
+    let mut total = 0u64
     let mut i = 0u64
     while i < list.len(flips) {
         let from: u64 = int.widen(flips[i])
         let to = flip_at(flips, i + 1)
         for at in from >> 6 .. ((to - 1) >> 6) + 1 {
-            words[at] |= (bits[at] ^ absent) & span(at, from, to)
+            let copied = (bits[at] ^ absent) & span(at, from, to)
+            words[at] |= copied
+            total = int.wrapping_add(total, int.widen(int.count_ones(copied)))
         }
         i += 2
     }
+    total
 }
 
 // Sets the bits in the runs for a union, clears them for a difference and flips them for xor.
