@@ -45,7 +45,9 @@ fn tag(s: String) -> u64 noalloc {
     int.wrapping_mul(h ^ w, 0x9e3779b97f4a7c15) >> 32
 }
 
-fn find(pool: Interner, tag: u64, s: String) -> Option[u64] noalloc {
+// The ID of s, or the free word that a new string with this tag takes. There is
+// none when that is the length of words.
+fn find(pool: Interner, tag: u64, s: String) -> Result[u64, u64] noalloc {
     let n = list.len(pool.words)
     let mut at = tag
     let end = tag + order.min(n, REACH)
@@ -54,19 +56,26 @@ fn find(pool: Interner, tag: u64, s: String) -> Option[u64] noalloc {
         if word >> 32 == tag && word != 0 {
             let id = (word & 0xffffffff) - 1
             if pool.strings[id] == s {
-                return Some(id)
+                return Ok(id)
             }
             break
         }
         if word == 0 {
+            if map.is_empty(pool.clashes) {
+                return Error(at & (n - 1))
+            }
             break
         }
         at += 1
     }
-    if map.is_empty(pool.clashes) {
-        return None
+    if let Some(id) = map.get(pool.clashes, s) {
+        return Ok(id)
     }
-    option.copied(map.get(pool.clashes, s))
+    if at < end && pool.words[at & (n - 1)] == 0 {
+        Error(at & (n - 1))
+    } else {
+        Error(n)
+    }
 }
 
 // Put the word in the first free place within reach, unless its tag is there already.
@@ -98,15 +107,20 @@ fn grow(mut pool: Interner, n: u64) {
     pool.words = take words
 }
 
-fn add(mut pool: Interner, tag: u64, take s: String) -> u64 {
+fn add(mut pool: Interner, tag: u64, free: u64, take s: String) -> u64 {
     let id = list.len(pool.strings)
     assert(id < 0xffffffff)
     list.reserve(mut pool.strings, 1)
     let n = list.len(pool.words)
+    let word = (tag << 32) | (id + 1)
+    let mut placed = free < n
     if id >= n / 8 * 5 {
         grow(mut pool, order.max(16, n * 2))
+        placed = claim(mut pool.words, word)
+    } else if placed {
+        pool.words[free] = word
     }
-    if !claim(mut pool.words, (tag << 32) | (id + 1)) {
+    if !placed {
         map.insert(mut pool.clashes, string.from(s), id)
     }
     list.push(mut pool.strings, take s)
@@ -138,24 +152,27 @@ pub fn with_capacity(n: u64) -> Interner {
 /// Reservations are performed before mutation so a `Capacity` refusal leaves `pool` unchanged.
 pub fn intern(mut pool: Interner, s: String) -> u64 {
     let t = tag(s)
-    if let Some(id) = find(pool, t, s) {
-        return id
+    match find(pool, t, s) {
+        Ok(id) => id,
+        Error(free) => add(mut pool, t, free, string.from(s)),
     }
-    add(mut pool, t, string.from(s))
 }
 
 /// Like `intern`, taking ownership of `s` to avoid one copy when `s` is newly inserted.
 pub fn intern_owned(mut pool: Interner, take s: String) -> u64 {
     let t = tag(s)
-    if let Some(id) = find(pool, t, s) {
-        return id
+    match find(pool, t, s) {
+        Ok(id) => id,
+        Error(free) => add(mut pool, t, free, take s),
     }
-    add(mut pool, t, take s)
 }
 
 /// Returns the dense ID for `s`, or `None` if `s` has not been interned.
 pub fn lookup(pool: Interner, s: String) -> Option[u64] noalloc {
-    find(pool, tag(s), s)
+    match find(pool, tag(s), s) {
+        Ok(id) => Some(id),
+        Error(_) => None,
+    }
 }
 
 /// Resolves a dense ID back to a zero-copy view of its string, or `None` if `id >= len`.
