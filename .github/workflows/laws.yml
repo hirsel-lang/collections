@@ -16,9 +16,10 @@ jobs:
   laws:
     uses: hirsel-lang/.github/.github/workflows/package-laws.yml@2539bbe784d09a2adb3938eebacefaf711d8a0f7
     with:
-      seed: bootstrap-e53f1099
-      seed-sha256: 923385bab5cdf76405d241393de6a2aa6586e42a5abf4c587daec54620f95083
-      floors: '{".": 27}'
+      seed: bootstrap-06efdfa8
+      seed-sha256: 54de663e83a3da9653875764a8c0a6f3f2a17661b27c57430b8de356114b740a
+      tests: . --grant Tasks --grant Cores=3
+      floors: '{". --grant Tasks --grant Cores=3": 36}'
       required: |-
         hirsel.ai/collections@1/roaring_laws/sorted_model_covers_container_shapes_and_boundary
         hirsel.ai/collections@1/dlist_laws/invalid_and_recycled_handles_are_harmless
@@ -47,6 +48,15 @@ jobs:
         hirsel.ai/collections@1/ring_laws/single_slot_and_non_power_of_two_wrap_around
         hirsel.ai/collections@1/ring_laws/owned_strings_overwrite_clear_and_drain
         hirsel.ai/collections@1/ring_laws/differential_model_check_across_capacities
+        hirsel.ai/collections@1/packed_laws/changing_names_hold_at_most_four_live_values
+        hirsel.ai/collections@1/packed_laws/ordered_entries_and_column_match_after_churn
+        hirsel.ai/collections@1/packed_laws/retained_ids_follow_moved_values_and_reject_reuse
+        hirsel.ai/collections@1/projection_laws/borrowed_keys_and_empty_input
+        hirsel.ai/collections@1/projection_laws/combining_regions_or_refusing_a_duplicate
+        hirsel.ai/collections@1/projection_laws/exact_and_late_duplicates_stop_at_the_first_conflict
+        hirsel.ai/collections@1/projection_laws/first_seen_keys_and_noncommutative_fold
+        hirsel.ai/collections@1/projection_laws/overflow_refuses_the_first_bad_row
+        hirsel.ai/collections@1/reduce_laws/ordered_ranges_and_cleanup
 
   consumer:
     name: packed consumer
@@ -60,13 +70,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: hirsel-lang/testing
-          ref: 163a9a2cbd81a59596eba76f624179b963fe8323
+          ref: f0a92eadf2a96d309d30ddfdfb11a39955874bc4
           path: ci-testing
           persist-credentials: false
       - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@2539bbe784d09a2adb3938eebacefaf711d8a0f7
         with:
-          seed: bootstrap-e53f1099
-          sha256: 923385bab5cdf76405d241393de6a2aa6586e42a5abf4c587daec54620f95083
+          seed: bootstrap-06efdfa8
+          sha256: 54de663e83a3da9653875764a8c0a6f3f2a17661b27c57430b8de356114b740a
       - name: Run the packed consumer and check its authority
         run: |
           cp -r source/examples/consumer consumer
