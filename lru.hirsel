@@ -111,19 +111,14 @@ pub fn touch[K: key + shareable, V](mut c: Lru[K, V], key: K) -> bool noalloc {
     true
 }
 
-/// Looks up `key`, promotes it to MRU on hit, and returns a clone of its value.
-///
-/// For non-cloneable values or zero-copy access, call `touch` followed by `peek`, or `with_get_mut`.
-pub fn get[K: key + shareable, V: shareable](mut c: Lru[K, V], key: K) -> Option[V] {
+/// Looks up `key`, promotes it to MRU on hit, and returns a zero-copy view of its value.
+pub fn get[K: key + shareable, V](mut c: Lru[K, V], key: K) -> Option[View[V]] in c noalloc {
     let Some(idx) = option.copied(map.get(c.index, key)) else {
         return None
     }
     promote_slot(mut c, idx)
     match c.slots[idx].entry {
-        Some((_, v)) => {
-            let copied: V = clone(v)
-            Some(take copied)
-        },
+        Some((_, v)) => Some(v),
         None => None,
     }
 }

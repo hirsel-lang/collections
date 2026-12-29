@@ -35,8 +35,9 @@ to query it and `for_each` or `to_list` to enumerate in ascending order.
 - **`lru`** — O(1) average bounded Least-Recently-Used cache (`Lru[K, V]`).
   Implemented as an index-linked structure-of-arrays arena paired with
   `Map[K, u64]` — zero raw pointers, zero reference cycles, pure value
-  ownership, and bounded slot storage. Provides `with_capacity`, `get`,
-  `touch`, `peek`, `with_get_mut`, `put` (returning typed `PutResult[K, V]`:
+  ownership, and bounded slot storage. Provides `with_capacity`, `get`
+  and `peek` (both lend the value), `touch`, `with_get_mut`, `put` (returning
+  typed `PutResult[K, V]`:
   `Inserted | Replaced(V) | Evicted(key, value) | Rejected(key, value)`),
   `remove`, `pop_lru`, `contains`, `len`, `capacity`, `is_empty`, `is_full`,
   `clear`, `keys_mru`, and `keys_lru`.

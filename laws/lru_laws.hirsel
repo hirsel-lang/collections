@@ -39,7 +39,7 @@ pub fn zero_and_one_capacity_edge_cases() -> Result[(), String] {
     if lru.contains(zero, 1) || lru.touch(mut zero, 1) {
         return Error("cap 0 must not contain key")
     }
-    check_opt_u64(lru.get(mut zero, 1), None, "cap 0 get")?
+    check_opt_u64(option.copied(lru.get(mut zero, 1)), None, "cap 0 get")?
     check_opt_u64(option.copied(lru.peek(zero, 1)), None, "cap 0 peek")?
     check_opt_u64(lru.remove(mut zero, 1), None, "cap 0 remove")?
     match lru.pop_lru(mut zero) {
@@ -70,8 +70,8 @@ pub fn zero_and_one_capacity_edge_cases() -> Result[(), String] {
             | lru.Evicted(..)
             | lru.Rejected(..) => return Error("cap 1 eviction mismatch"),
     }
-    check_opt_u64(lru.get(mut one, 1), None, "cap 1 evicted key gone")?
-    check_opt_u64(lru.get(mut one, 2), Some(20), "cap 1 new key present")?
+    check_opt_u64(option.copied(lru.get(mut one, 1)), None, "cap 1 evicted key gone")?
+    check_opt_u64(option.copied(lru.get(mut one, 2)), Some(20), "cap 1 new key present")?
     check_opt_u64(lru.remove(mut one, 2), Some(20), "cap 1 remove")?
     if !lru.is_empty(one) || lru.len(one) != 0 {
         return Error("cap 1 should be empty after remove")
@@ -222,7 +222,7 @@ fn run_lru_model(cap: u64, init_seed: u64, steps: u64) -> Result[(), String] {
             }
         } else if op <= 8 {
             // get (promotes)
-            let got = lru.get(mut c, key)
+            let got = option.copied(lru.get(mut c, key))
             let want = match model_find(model, key) {
                 Some(pos) => {
                     let (k, v) = std.list.remove(mut model, pos)

@@ -63,18 +63,18 @@ pub fn eviction_peek_contains_and_same_key() -> Result[(), String] {
         if lru_order[i] != want {
             return Error("keys_lru order mismatch")
         }
-        check_opt_u64(lru.get(mut cache, want), Some(want), "get surviving key")?
+        check_opt_u64(option.copied(lru.get(mut cache, want)), Some(want), "get surviving key")?
     }
     for i in 0u64 .. 128 {
-        check_opt_u64(lru.get(mut cache, i), None, "evicted key still present")?
+        check_opt_u64(option.copied(lru.get(mut cache, i)), None, "evicted key still present")?
     }
     for i in 128u64 .. 192 {
         check_opt_u64(lru.remove(mut cache, i), Some(i), "first remove")?
         check_opt_u64(lru.remove(mut cache, i), None, "second remove")?
-        check_opt_u64(lru.get(mut cache, i), None, "removed key still present")?
+        check_opt_u64(option.copied(lru.get(mut cache, i)), None, "removed key still present")?
     }
     // Promote 192 to MRU; remaining keys LRU->MRU should be 193..256 followed by 192.
-    check_opt_u64(lru.get(mut cache, 192), Some(192), "promote 192")?
+    check_opt_u64(option.copied(lru.get(mut cache, 192)), Some(192), "promote 192")?
     let after = lru.keys_lru(cache)
     if list.len(after) != 64 {
         return Error("expected 64 remaining keys")
