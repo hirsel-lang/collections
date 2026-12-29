@@ -55,6 +55,9 @@ fn check(set: roaring.Roaring, model: List[u32]) {
     }
     for x in model {
         assert(roaring.contains(set, x))
+        for near in [int.wrapping_sub(x, 1), int.wrapping_add(x, 1)] {
+            assert(roaring.contains(set, near) == has(model, near))
+        }
     }
 }
 

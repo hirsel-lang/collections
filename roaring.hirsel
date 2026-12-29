@@ -49,21 +49,73 @@ fn small_array(xs: List[u16]) -> Container noalloc {
 }
 
 fn chunk_of(chunks: List[Chunk], key: u16) -> Option[View[Chunk]] in chunks noalloc {
-    let mut low = 0u64
-    let mut high = list.len(chunks)
-    while low < high {
-        let middle = low + (high - low) / 2
-        if chunks[middle].key < key {
-            low = middle + 1
-        } else {
-            high = middle
-        }
+    let mut at = 0u64
+    let mut left = list.len(chunks)
+    if left == 0 {
+        return None
     }
-    if low < list.len(chunks) && chunks[low].key == key {
-        Some(chunks[low])
+    while left > 1 {
+        let half = left / 2
+        let middle = at + half
+        at = if chunks[middle].key <= key {
+            middle
+        } else {
+            at
+        }
+        left -= half
+    }
+    if chunks[at].key == key {
+        Some(chunks[at])
     } else {
         None
     }
+}
+
+// Whether the ascending values hold x. The halving steps take no branch on a value, since a
+// branch would be guessed wrong half of the time.
+fn holds(xs: List[u16], x: u16) -> bool noalloc {
+    let n = list.len(xs)
+    if n < 8 {
+        let mut found = false
+        for value in xs {
+            found = found || value == x
+        }
+        return found
+    }
+    let mut at = 0u64
+    let mut left = n
+    while left > 8 {
+        let half = left / 2
+        let middle = at + half
+        at = if xs[middle] <= x {
+            middle
+        } else {
+            at
+        }
+        left -= half
+    }
+    let block: Simd[u16, 8] = list.lanes(xs, order.min(at, n - 8))
+    simd.bitmask(simd.eq(block, simd.splat(x))) != 0
+}
+
+// Whether the last flip at or below x opens a run.
+fn inside(flips: Runs, x: u16) -> bool noalloc {
+    let mut at = 0u64
+    let mut left = list.len(flips)
+    if left == 0 {
+        return false
+    }
+    while left > 1 {
+        let half = left / 2
+        let middle = at + half
+        at = if flips[middle] <= x {
+            middle
+        } else {
+            at
+        }
+        left -= half
+    }
+    at & 1 == 0 && flips[at] <= x
 }
 
 /// An empty set.
@@ -180,33 +232,9 @@ pub fn contains(s: Roaring, value: u32) -> bool noalloc {
         return false
     }
     let low: u16 = int.truncate(value)
-    let mut lo = 0u64
     match c.values {
-        Array(..) | Small(..) => {
-            let xs = array_values(c)
-            let mut hi = list.len(xs)
-            while lo < hi {
-                let mid = lo + (hi - lo) / 2
-                if xs[mid] < low {
-                    lo = mid + 1
-                } else {
-                    hi = mid
-                }
-            }
-            lo < list.len(xs) && xs[lo] == low
-        },
-        Run(flips) => {
-            let mut hi = list.len(flips)
-            while lo < hi {
-                let mid = lo + (hi - lo) / 2
-                if flips[mid] <= low {
-                    lo = mid + 1
-                } else {
-                    hi = mid
-                }
-            }
-            lo & 1 != 0
-        },
+        Array(..) | Small(..) => holds(array_values(c), low),
+        Run(flips) => inside(flips, low),
         Bitmap(bits) => {
             let x: u64 = int.widen(low)
             (bits[x >> 6] & (1u64 << (x & 63))) != 0
