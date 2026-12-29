@@ -8,7 +8,10 @@ pub fn main() -> Result[(), Exit] {
 
     let mut routes: collections.radix.RadixTree[u64] = collections.radix.new()
     let _ = collections.radix.insert(mut routes, b"/docs", 8u64)
-    assert(collections.radix.longest_prefix(routes, b"/docs/api") == Some((5u64, 8u64)))
+    let Some((length, route)) = collections.radix.longest_prefix(routes, b"/docs/api") else {
+        return Error(Exit(status: 1))
+    }
+    assert(length == 5 && route == 8)
 
     let mut work: collections.dlist.DList[u64] = collections.dlist.new()
     let id = collections.dlist.push_back(mut work, 42u64)
