@@ -252,7 +252,6 @@ pub fn for_each(s: Roaring, visit: scoped fn(u32)) {
 pub fn to_list(s: Roaring) -> List[u32] {
     let total = count(s)
     let mut out: List[u32] = list.filled(total + SLACK, 0u32)
-    let mut lows: List[u16] = []
     let mut used = 0u64
     for chunk in s.chunks {
         let base: u32 = int.widen(chunk.key) << 16
@@ -284,16 +283,37 @@ pub fn to_list(s: Roaring) -> List[u32] {
                 }
             },
             Bitmap(bits) => {
-                if list.len(lows) == 0 {
-                    lows = list.filled(65536 + SLACK, 0u16)
-                }
-                let n = extract(mut lows, 0, bits, 0, 65536, 0)
-                used = widen_values(mut out, used, list.slice(lows, 0, n), base)
+                used = list_bits(mut out, used, bits, base)
             },
         }
     }
     list.truncate(mut out, total)
     take out
+}
+
+// Four at a time. Those past the last one are overwritten.
+fn list_bits(mut out: List[u32], start: u64, bits: List[u64], base: u32) -> u64 noalloc {
+    let last = list.len(out) - 4
+    let mut used = start
+    for i in 0u64 .. 1024 {
+        let mut word = bits[i]
+        let offset = base | int.narrow(i << 6)
+        let next = used + int.widen(int.count_ones(word))
+        while used < next {
+            assert(used <= last)
+            out[used] = offset | int.trailing_zeros(word)
+            word &= int.wrapping_sub(word, 1)
+            out[used + 1] = offset | int.trailing_zeros(word)
+            word &= int.wrapping_sub(word, 1)
+            out[used + 2] = offset | int.trailing_zeros(word)
+            word &= int.wrapping_sub(word, 1)
+            out[used + 3] = offset | int.trailing_zeros(word)
+            word &= int.wrapping_sub(word, 1)
+            used += 4
+        }
+        used = next
+    }
+    used
 }
 
 fn widen_values(mut out: List[u32], start: u64, xs: List[u16], base: u32) -> u64 noalloc {
