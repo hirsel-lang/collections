@@ -121,6 +121,16 @@ fn steps(count: u64, most: u32, from_end: bool, seed: u32) -> List[u32] {
     take xs
 }
 
+// The first and last value under each high half.
+fn ends(keys: List[u32]) -> List[u32] {
+    let mut xs: List[u32] = []
+    for key in keys {
+        list.push(mut xs, key << 16)
+        list.push(mut xs, key << 16 | 65535)
+    }
+    take xs
+}
+
 @test
 fn sorted_model_covers_container_shapes_and_boundary() -> Result[(), String] {
     for l in 0u64 .. 5 {
@@ -145,6 +155,16 @@ fn sorted_model_covers_container_shapes_and_boundary() -> Result[(), String] {
             }
         }
     }
+    // Keys on both sides of 64 past the first, with neighbours missing, and a set of 65 chunks.
+    let keys: List[u32] = [1, 4, 64, 65, 67, 130, 200, 65535]
+    compare(ends(keys), ends([3, 4, 66, 67, 68, 200, 65534]))
+    let mut most: List[u32] = []
+    for key in 2u32 .. 69 {
+        if key != 10 && key != 66 {
+            list.push(mut most, key)
+        }
+    }
+    compare(ends(most), ends(keys))
     check(roaring.from_range(65534, 65537), [65534, 65535, 65536, 65537])
     check(roaring.from_range(2, 1), [])
     check(result.unwrap(roaring.from_sorted([0, 0, 65536, 65536])), [0, 65536])

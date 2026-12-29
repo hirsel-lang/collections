@@ -29,7 +29,8 @@ type Chunk: shareable + send {
 
 pub opaque type Roaring: shareable + send {
     chunks: List[Chunk],
-    cardinality: u64,
+    // For at most 64 chunks, a bit for each whose key is less than 64 past the first chunk's.
+    present: u64,
 }
 
 fn array_values(c: Chunk) -> View[List[u16]] in c noalloc {
@@ -48,32 +49,22 @@ fn small_array(xs: List[u16]) -> Container noalloc {
     Small(values)
 }
 
-// The place of the chunk with this key, or the length when there is none. Without a gap in the keys
-// the distance from the first key is the place.
-fn chunk_at(chunks: List[Chunk], key: u16) -> u64 noalloc {
+// The `present` bits of chunks, of which there is at least one.
+fn near_keys(chunks: List[Chunk]) -> u64 noalloc {
     let n = list.len(chunks)
-    if n == 0 || key < chunks[0].key {
-        return n
+    if n > 64 {
+        return 0
     }
-    let near: u64 = int.widen(key - chunks[0].key)
-    if near < n && chunks[near].key == key {
-        return near
-    }
-    let mut low = 0u64
-    let mut high = order.min(near, n)
-    while low < high {
-        let middle = (low + high) / 2
-        let found = chunks[middle].key
-        if found == key {
-            return middle
+    let first = chunks[0].key
+    let mut present = 1u64
+    for i in 1 .. n {
+        let past: u64 = int.widen(chunks[i].key - first)
+        if past >= 64 {
+            break
         }
-        if found < key {
-            low = middle + 1
-        } else {
-            high = middle
-        }
+        present |= 1u64 << past
     }
-    n
+    present
 }
 
 // Whether the ascending values hold x. The halving steps take no branch on a value, since a
@@ -125,7 +116,7 @@ fn inside(flips: Runs, x: u16) -> bool noalloc {
 
 /// An empty set.
 pub fn new() -> Roaring {
-    Roaring(chunks: list.new(), cardinality: 0)
+    Roaring(chunks: list.new(), present: 0)
 }
 
 /// Accepts duplicates. Returns the index of the first descending value.
@@ -196,13 +187,15 @@ pub fn from_sorted(values: List[u32]) -> Result[Roaring, u64] {
         }
         append(mut set, int.truncate(first >> 16), take values, used)
     }
+    if n > 0 {
+        set.present = near_keys(set.chunks)
+    }
     Ok(take set)
 }
 
 fn append(mut set: Roaring, key: u16, take values: Container, n: u64) {
     if n > 0 {
         list.push(mut set.chunks, Chunk(key: key, values: take values, count: n))
-        set.cardinality += n
     }
 }
 
@@ -220,33 +213,79 @@ pub fn from_range(first: u32, last: u32) -> Roaring {
         append(mut set, int.truncate(pos >> 16), Run(take pair), hi - pos + 1)
         pos = hi + 1
     }
+    if first <= last {
+        set.present = near_keys(set.chunks)
+    }
     take set
 }
 
-/// Number of values in the set.
+/// Number of values in the set, summed over its chunks of 65536 possible values.
 pub fn count(s: Roaring) -> u64 noalloc {
-    s.cardinality
+    let mut n = 0u64
+    for chunk in s.chunks {
+        n += chunk.count
+    }
+    n
 }
 
 pub fn is_empty(s: Roaring) -> bool noalloc {
-    s.cardinality == 0
+    list.is_empty(s.chunks)
 }
 
 pub fn contains(s: Roaring, value: u32) -> bool noalloc {
-    let at = chunk_at(s.chunks, int.truncate(value >> 16))
-    if at >= list.len(s.chunks) {
+    let n = list.len(s.chunks)
+    if n == 0 {
         return false
     }
-    let low: u16 = int.truncate(value)
-    match s.chunks[at].values {
-        Array(xs) => holds(xs, low),
-        Small(xs) => holds(list.slice(inline.as_list(xs), 0, s.chunks[at].count), low),
-        Run(flips) => inside(flips, low),
-        Bitmap(bits) => {
-            let x: u64 = int.widen(low)
-            (bits[x >> 6] & (1u64 << (x & 63))) != 0
-        },
+    // A key close to the first has as many chunks before it as there are lower bits in `present`. A
+    // key below the first wraps past every bit. A large set takes the other path for all its keys,
+    // since a choice between them for each key is hard to predict.
+    let key: u16 = int.truncate(value >> 16)
+    let past: u64 = int.widen(int.wrapping_sub(key, s.chunks[0].key))
+    let at: u64 = if n <= 64 && past < 64 {
+        let bit = 1u64 << past
+        if s.present & bit == 0 {
+            return false
+        }
+        int.widen(int.count_ones(s.present & (bit - 1)))
+    } else if past < n && s.chunks[past].key == key {
+        past
+    } else {
+        let found = far_chunk(s.chunks, key, order.min(past, n))
+        if s.chunks[found].key != key {
+            return false
+        }
+        found
     }
+    let low: u16 = int.truncate(value)
+    if let Bitmap(bits) = s.chunks[at].values {
+        let x: u64 = int.widen(low)
+        (bits[x >> 6] & (1u64 << (x & 63))) != 0
+    } else {
+        match s.chunks[at].values {
+            Array(xs) => holds(xs, low),
+            Small(xs) => holds(list.slice(inline.as_list(xs), 0, s.chunks[at].count), low),
+            Run(flips) => inside(flips, low),
+            Bitmap(..) => false,
+        }
+    }
+}
+
+// The last of the first n chunks whose key is at most `key`, or 0. No branch depends on a key.
+fn far_chunk(chunks: List[Chunk], key: u16, n: u64) -> u64 noalloc {
+    let mut at = 0u64
+    let mut left = n
+    while left > 1 {
+        let half = left / 2
+        let middle = at + half
+        at = if chunks[middle].key <= key {
+            middle
+        } else {
+            at
+        }
+        left -= half
+    }
+    at
 }
 
 pub fn for_each(s: Roaring, visit: scoped fn(u32)) {
@@ -1475,7 +1514,6 @@ fn two_arrays(mut out: Roaring, key: u16, a: List[u16], b: List[u16], mode: Op) 
             list.truncate(mut out.chunks, at)
         } else {
             out.chunks[at].count = used
-            out.cardinality += used
         }
         return
     }
@@ -1693,7 +1731,6 @@ fn combine_chunk(mut out: Roaring, a: Chunk, b: Chunk, mode: Op) {
 }
 
 fn copy_chunk(mut out: Roaring, c: Chunk) {
-    out.cardinality += c.count
     list.push(mut out.chunks, clone(c))
 }
 
@@ -1729,7 +1766,7 @@ fn combine(a: Roaring, b: Roaring, mode: Op) -> Roaring {
         } else {
             na
         }
-        Roaring(chunks: list.with_capacity(cap), cardinality: 0)
+        Roaring(chunks: list.with_capacity(cap), present: 0)
     } else {
         new()
     }
@@ -1773,6 +1810,9 @@ fn combine(a: Roaring, b: Roaring, mode: Op) -> Roaring {
         for k in j .. nb {
             copy_chunk(mut out, b.chunks[k])
         }
+    }
+    if !list.is_empty(out.chunks) {
+        out.present = near_keys(out.chunks)
     }
     take out
 }

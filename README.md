@@ -14,8 +14,8 @@ contiguous values into runs when smaller.
 `from_sorted(values)` borrows an ascending list, coalesces duplicates and
 returns the first descending index on error. `from_range(first, last)` includes
 both endpoints and returns an empty set for reversed bounds. Use `new()`
-for an empty set, `count` for its u64 cardinality, `is_empty` or `contains`
-to query it and `for_each` or `to_list` to enumerate in ascending order.
+for an empty set, `count` for its u64 cardinality, which adds up the chunks,
+`is_empty` or `contains` to query it and `for_each` or `to_list` to enumerate in ascending order.
 `intersect`, `union`, `xor` and `difference` (left minus right) return new sets.
 `intersect_with(mut rows, mask)` narrows an owned candidate set.
 
