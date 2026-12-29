@@ -943,7 +943,28 @@ fn cardinality(flips: Runs) -> u64 noalloc {
 
 fn run_bits(flips: Runs) -> List[u64] {
     let mut words: List[u64] = list.filled(1024, 0u64)
-    let _ = change_runs(mut words, flips, Union)
+    if list.len(flips) < 256 {
+        let _ = change_runs(mut words, flips, Union)
+        return take words
+    }
+    for flip in flips {
+        let at: u64 = int.widen(flip)
+        words[at >> 6] |= 1u64 << (at & 63)
+    }
+    // A bit is inside a run when the flips up to it are odd in number.
+    let mut inside = 0u64
+    for i in 0u64 .. 1024 {
+        let mut word = words[i]
+        word ^= word << 1
+        word ^= word << 2
+        word ^= word << 4
+        word ^= word << 8
+        word ^= word << 16
+        word ^= word << 32
+        word ^= inside
+        words[i] = word
+        inside = int.wrapping_sub(0, word >> 63)
+    }
     take words
 }
 
@@ -1349,8 +1370,20 @@ fn array_runs(mut out: Roaring, key: u16, xs: List[u16], flips: Runs, mode: Op, 
         add_array(mut out, key, take values, used)
         return
     }
-    let mut singles = blank(2 * list.len(xs))
-    let used = flips_of(mut singles, xs)
+    if mode == Union && list.len(flips) == 1 && flips[0] == 0 {
+        append(mut out, key, Run(clone(flips)), 65536)
+        return
+    }
+    // Only values between the first run and the end of the last can be taken from the runs.
+    let (from, to) = if mode == Difference {
+        let from = seek(xs, 0, int.widen(flips[0]))
+        (from, seek(xs, from, flip_at(flips, (list.len(flips) - 1) | 1)))
+    } else {
+        (0, list.len(xs))
+    }
+    let near = list.slice(xs, from, to)
+    let mut singles = blank(2 * list.len(near))
+    let used = flips_of(mut singles, near)
     two_runs(mut out, key, flips, list.slice(singles, 0, used), mode)
 }
 
