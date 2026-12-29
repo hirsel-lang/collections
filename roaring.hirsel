@@ -1049,6 +1049,94 @@ fn run_bits(flips: Runs) -> List[u64] {
 // Combines runs without visiting each of the longer list. Outside the runs of `few` the result is
 // `many` for a union or for `many` less `few`, and nothing for the others. Inside them it is
 // everything or nothing, or else `many` or its complement. A position in `many` is odd inside it.
+// Flip lists whose lengths differ by at most this factor are swept, and others spliced.
+const NEAR: u64 = 4
+
+// The runs of both in the order they start, joined where they meet. The flips of a set are those of
+// its complement, whose runs are the gaps: what both hold is where neither has a gap, and `a` less
+// `b` is where `a` has no gap and `b` no run.
+fn sweep(mut out: Runs, a: Runs, b: Runs, mode: Op) -> u64 noalloc {
+    let first_a: u64 = int.widen(a[0])
+    let first_b: u64 = int.widen(b[0])
+    let mut used = 0u64
+    let mut i = 1u64
+    let mut j = 0u64
+    let mut end = first_a
+    if mode == Union {
+        end = order.min(first_a, first_b)
+        out[0] = int.truncate(end)
+        used = 1
+        i = 0
+    } else if mode == Intersection {
+        end = order.max(first_a, first_b)
+        j = 1
+    }
+    // The last run of either may be open. It is left out until the end.
+    let na = list.len(a) - ((list.len(a) ^ i) & 1)
+    let nb = list.len(b) - ((list.len(b) ^ j) & 1)
+    let tail = order.min(flip_at(a, na), flip_at(b, nb))
+    let last_a = na - 2
+    let last_b = nb - 2
+    let room = list.len(out) - 2
+    while i <= last_a && j <= last_b {
+        let from_a: u64 = int.widen(a[i])
+        let to_a: u64 = int.widen(a[i + 1])
+        let from_b: u64 = int.widen(b[j])
+        let to_b: u64 = int.widen(b[j + 1])
+        let from = order.min(from_a, from_b)
+        let to = if from_a <= from_b {
+            to_a
+        } else {
+            to_b
+        }
+        let by = if from_a <= from_b {
+            2u64
+        } else {
+            0
+        }
+        i += by
+        j += by ^ 2
+        assert(used <= room)
+        out[used] = int.truncate(end)
+        out[used + 1] = int.truncate(from)
+        used += if from > end {
+            2u64
+        } else {
+            0
+        }
+        end = order.max(end, to)
+    }
+    let (rest, start) = if i < na {
+        (list.slice(a, 0, na), i)
+    } else {
+        (list.slice(b, 0, nb), j)
+    }
+    let mut at = start
+    while at < list.len(rest) && int.widen(rest[at]) <= end {
+        end = order.max(end, int.widen(rest[at + 1]))
+        at += 2
+    }
+    out[used] = int.truncate(end)
+    used += 1
+    list.copy_from_slice(mut out, used, list.slice(rest, at, list.len(rest)))
+    used += list.len(rest) - at
+    if tail < 65536 {
+        while used > 0 && int.widen(out[used - 1]) >= tail {
+            used -= 1
+        }
+        let outside = if mode == Union {
+            0u64
+        } else {
+            1
+        }
+        if used & 1 == outside {
+            out[used] = int.truncate(tail)
+            used += 1
+        }
+    }
+    used
+}
+
 fn splice(mut out: Runs, few: Runs, many: Runs, mode: Op, reversed: bool) -> u64 noalloc {
     let around = mode == Union || (mode == Difference && reversed)
     let turn = if mode == Union || (mode == Difference && !reversed) {
@@ -1491,6 +1579,8 @@ fn two_runs(mut out: Roaring, key: u16, a: Runs, b: Runs, mode: Op) {
     let mut flips = blank(list.len(a) + list.len(b))
     let used = if mode == Xor {
         merge_values(mut flips, a, b, true)
+    } else if list.len(a) <= NEAR * list.len(b) && list.len(b) <= NEAR * list.len(a) {
+        sweep(mut flips, a, b, mode)
     } else if list.len(a) <= list.len(b) {
         splice(mut flips, a, b, mode, false)
     } else {

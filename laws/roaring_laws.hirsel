@@ -182,6 +182,27 @@ fn sorted_model_covers_container_shapes_and_boundary() -> Result[(), String] {
         compare(shape(2, 0), runs)
         compare(stretches(l, 10, 65566 - 40 * l), stretches(3, 1, 65455))
     }
+    // Longer lists of runs, alike in length or one six times the other. The last run ends early, at
+    // the chunk's end, or covers the last runs of the other list.
+    let mut covering = stretches(40, 10, 0)
+    for x in 30000u32 .. 65536 {
+        list.push(mut covering, x)
+    }
+    let others: List[List[u32]] = [stretches(40, 10, 0), stretches(50, 30, 63546), take covering]
+    for l in [150u32, 240u32] {
+        for length in [10u32, 39u32] {
+            let last = 65536 - length - 40 * (l - 1)
+            // The second and third have a run that ends or starts where `covering` does.
+            let firsts: List[u32] = [5, 29990 - 40 * (l - 40), 30000 - 40 * (l - 40), last]
+            for first in firsts {
+                let runs = stretches(l, length, first)
+                for other in others {
+                    compare(runs, other)
+                    compare(other, runs)
+                }
+            }
+        }
+    }
     // Enough shared with short runs that what is left is a bitmap.
     compare(stretches(1600, 30, 0), shape(2, 0))
     compare(shape(2, 0), stretches(1600, 30, 0))
