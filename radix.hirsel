@@ -547,8 +547,8 @@ pub fn get[V](t: RadixTree[V], key: Bytes) -> Option[View[V]] in t {
     }
 }
 
-/// Byte length and value of the longest stored prefix, including the empty key.
-pub fn longest_prefix[V: shareable](t: RadixTree[V], key: Bytes) -> Option[(u64, V)] {
+/// Byte length and a view of the longest stored prefix, including the empty key.
+pub fn longest_prefix[V](t: RadixTree[V], key: Bytes) -> Option[(u64, View[V])] in t {
     let key_len = list.len(key)
     let mut node = target(t.pool, 0)
     let mut at = 0u64
@@ -584,7 +584,7 @@ pub fn longest_prefix[V: shareable](t: RadixTree[V], key: Bytes) -> Option[(u64,
     let Some(v) = t.values[int.wrapping_sub(slot, 1)] else {
         return None
     }
-    Some((best, clone(v)))
+    Some((best, v))
 }
 
 fn detach(mut pool: Bytes, link: u64, gone: u64) noalloc {

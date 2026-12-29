@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/collections",
-    version: "1.1.0",
+    version: "1.2.0",
     min_hirsel: "0.5.0",
     description: Some(
         "Pure collections including compressed Roaring sets of u32 values.",

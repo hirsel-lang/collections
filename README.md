@@ -56,8 +56,9 @@ to query it and `for_each` or `to_list` to enumerate in ascending order.
   values in unsigned byte order of their keys. It stops at the limit or when
   `visit` returns `false` and returns the number visited, including the last
   value. A zero limit skips the lookup. Neither operation constructs keys.
-  For shareable values, `longest_prefix` returns the matched byte length and
-  value, and `prefix_scan` returns owned key-value pairs in the same order.
+  `longest_prefix` lends the matched byte length and value, and `prefix_scan`
+  returns owned key-value pairs in the same order. Use `option.copied` when a
+  caller needs an owned copy of a longest-prefix result.
 - **`dlist`** provides an indexed doubly linked `DList[T]`. `push_front` and
   `push_back` return stable handles. Use `front`, `back`, `next`, `prev` and
   `get` to navigate. `move_to_front` and `move_to_back` preserve handles.

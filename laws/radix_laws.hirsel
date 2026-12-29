@@ -10,8 +10,14 @@ fn split_collapse_and_reinsert_owned_values() -> Result[(), String] {
     assert(radix.insert(mut t, b"cart", string.from("trolley")) == Some("wagon"))
     assert(radix.len(t) == 4)
     assert(option.is_none(radix.get(t, b"carto")))
-    assert(radix.longest_prefix(t, b"cartoon") == Some((4u64, "trolley")))
-    assert(radix.longest_prefix(t, b"carp") == Some((0u64, "default")))
+    match radix.longest_prefix(t, b"cartoon") {
+        Some((n, v)) => assert(n == 4 && v == "trolley"),
+        None => assert(false),
+    }
+    match radix.longest_prefix(t, b"carp") {
+        Some((n, v)) => assert(n == 0 && v == "default"),
+        None => assert(false),
+    }
     let entries = radix.prefix_scan(t, b"ca")
     assert(radix.prefix_count(t, b"ca") == 3)
     let mut seen: List[String] = []
@@ -31,9 +37,15 @@ fn split_collapse_and_reinsert_owned_values() -> Result[(), String] {
     assert(radix.prefix_scan(t, b"carto") == [(b"carton", "box")])
     assert(radix.insert(mut t, b"car", string.from("auto")) == None)
     assert(radix.remove(mut t, b"") == Some("default"))
-    assert(radix.longest_prefix(t, b"cat") == None)
-    assert(radix.longest_prefix(t, b"carton") == Some((6u64, "box")))
-    assert(radix.longest_prefix(t, b"carts") == Some((3u64, "auto")))
+    assert(option.is_none(radix.longest_prefix(t, b"cat")))
+    match radix.longest_prefix(t, b"carton") {
+        Some((n, v)) => assert(n == 6 && v == "box"),
+        None => assert(false),
+    }
+    match radix.longest_prefix(t, b"carts") {
+        Some((n, v)) => assert(n == 3 && v == "auto"),
+        None => assert(false),
+    }
     Ok(())
 }
 
@@ -103,7 +115,11 @@ fn compare_scan(t: radix.RadixTree[u64], model: Map[Bytes, u64], keys: List[Byte
     let entries = radix.prefix_scan(t, query)
     assert(entries == expected)
     compare_prefix(t, query, entries)
-    assert(radix.longest_prefix(t, query) == best)
+    let got = match radix.longest_prefix(t, query) {
+        Some((n, v)) => Some((n, v)),
+        None => None,
+    }
+    assert(got == best)
     assert(option.copied(radix.get(t, query)) == option.copied(map.get(model, query)))
 }
 
