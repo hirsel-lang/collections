@@ -43,9 +43,13 @@ pub fn unique[T, K: key + shareable](
     map.reserve(mut index, list.len(rows))
     for i in 0u64 .. list.len(rows) {
         let key = project(rows[i])
-        let first = map.update_or_insert(mut index, clone(key), i, position)
+        let first = map.update_or_insert(mut index, take key, i, position)
         if first != i {
-            return Error(Duplicate(key: take key, first: first, second: i))
+            for (held, at) in index {
+                if at == first {
+                    return Error(Duplicate(key: clone(held), first: first, second: i))
+                }
+            }
         }
     }
     Ok(take index)
@@ -71,6 +75,15 @@ pub fn fold_ordered[T, K: key + shareable, A, E](
         let next = list.len(groups)
         let at = if next > 0 && groups[last].key == key {
             last
+        } else if next < i / 2 {
+            // Most keys so far were seen before, so look before copying this one.
+            match option.copied(map.get(index, key)) {
+                Some(found) => found,
+                None => {
+                    map.insert(mut index, clone(key), next)
+                    next
+                },
+            }
         } else {
             map.update_or_insert(mut index, clone(key), next, position)
         }
