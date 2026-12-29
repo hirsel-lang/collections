@@ -56,6 +56,10 @@ fn near_keys(chunks: List[Chunk]) -> u64 noalloc {
         return 0
     }
     let first = chunks[0].key
+    // Keys ascend, so with no key missing the last is `n - 1` past the first.
+    if int.widen(chunks[n - 1].key - first) == n - 1 {
+        return int.U64_MAX >> (64 - n)
+    }
     let mut present = 1u64
     for i in 1 .. n {
         let past: u64 = int.widen(chunks[i].key - first)

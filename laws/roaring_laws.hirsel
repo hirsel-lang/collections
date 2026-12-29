@@ -155,7 +155,8 @@ fn sorted_model_covers_container_shapes_and_boundary() -> Result[(), String] {
             }
         }
     }
-    // Keys on both sides of 64 past the first, with neighbours missing, and a set of 65 chunks.
+    // Keys on both sides of 64 past the first, with neighbours missing, a set of 65 chunks, and one
+    // of 64 with no key missing.
     let keys: List[u32] = [1, 4, 64, 65, 67, 130, 200, 65535]
     compare(ends(keys), ends([3, 4, 66, 67, 68, 200, 65534]))
     let mut most: List[u32] = []
@@ -165,6 +166,11 @@ fn sorted_model_covers_container_shapes_and_boundary() -> Result[(), String] {
         }
     }
     compare(ends(most), ends(keys))
+    let mut full: List[u32] = []
+    for key in 1u32 .. 65 {
+        list.push(mut full, key)
+    }
+    compare(ends(full), ends(keys))
     check(roaring.from_range(65534, 65537), [65534, 65535, 65536, 65537])
     check(roaring.from_range(2, 1), [])
     check(result.unwrap(roaring.from_sorted([0, 0, 65536, 65536])), [0, 65536])
