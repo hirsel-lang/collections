@@ -11,8 +11,12 @@ fn sift_down[T: ordered](mut items: List[T], start: u64, end: u64) {
     let mut at = start
     while at < end / 2 {
         let mut child = at * 2 + 1
-        if child + 1 < end && items[child + 1] < items[child] {
-            child += 1
+        if child + 1 < end {
+            child += if items[child + 1] < items[child] {
+                1
+            } else {
+                0
+            }
         }
         if !(items[child] < items[at]) {
             break
@@ -49,6 +53,15 @@ pub fn replace[T: ordered](mut h: heap.Heap[T], take value: T) -> Option[T] {
     take old
 }
 
+// The first place from start on whose value is above least, or the length.
+fn next_above[T: ordered](items: List[T], start: u64, least: T) -> u64 {
+    let mut i = start
+    while i < list.len(items) && !(least < items[i]) {
+        i += 1
+    }
+    i
+}
+
 /// Largest k values in descending order, including ties. Holds at most k items.
 pub fn top_k[T: ordered + shareable](items: List[T], k: u64) -> List[T] {
     let n = order.min(k, list.len(items))
@@ -57,11 +70,11 @@ pub fn top_k[T: ordered + shareable](items: List[T], k: u64) -> List[T] {
     }
     let mut best: List[T] = clone(list.slice(items, 0, n))
     heapify(mut best)
-    for i in n .. list.len(items) {
-        if best[0] < items[i] {
-            let _ = core.replace(mut best[0], clone(items[i]))
-            sift_down(mut best, 0, n)
-        }
+    let mut i = next_above(items, n, best[0])
+    while i < list.len(items) {
+        let _ = core.replace(mut best[0], clone(items[i]))
+        sift_down(mut best, 0, n)
+        i = next_above(items, i + 1, best[0])
     }
     list.sort_ordered(mut best)
     list.reverse(mut best)
