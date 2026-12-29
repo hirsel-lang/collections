@@ -124,6 +124,10 @@ fn sorted_model_covers_container_shapes_and_boundary() -> Result[(), String] {
             compare(a, b)
         }
     }
+    // One run over a whole chunk, so that each result with a bitmap is a bitmap.
+    let whole = steps(65536, 1, false, 0)
+    compare(whole, shape(2, 3))
+    compare(shape(2, 3), whole)
     // Lengths around a block of eight, and one side much longer.
     let lengths: List[u64] = [1, 7, 8, 9, 15, 16, 17, 60, 700]
     for l in lengths {

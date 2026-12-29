@@ -277,7 +277,7 @@ pub fn to_list(s: Roaring) -> List[u32] {
                 if list.len(lows) == 0 {
                     lows = list.filled(65536 + SLACK, 0u16)
                 }
-                let n = extract(mut lows, bits)
+                let n = extract(mut lows, 0, bits, 0, 65536, 0)
                 used = widen_values(mut out, used, list.slice(lows, 0, n), base)
             },
         }
@@ -747,12 +747,20 @@ fn merge_skewed(mut out: List[u16], few: List[u16], many: List[u16], xor: bool) 
     used + nb - j
 }
 
-// The values of a bitmap in order.
-fn extract(mut out: List[u16], bits: List[u64]) -> u64 noalloc {
+// Writes the positions from `from` up to `to` whose bit differs from `absent`, in order, at `start`.
+// Returns the position after them.
+fn extract(
+    mut out: List[u16],
+    start: u64,
+    words: List[u64],
+    from: u64,
+    to: u64,
+    absent: u64,
+) -> u64 noalloc {
     let last = list.len(out) - 4
-    let mut used = 0u64
-    for i in 0u64 .. list.len(bits) {
-        let mut word = bits[i]
+    let mut used = start
+    for i in from >> 6 .. ((to - 1) >> 6) + 1 {
+        let mut word = (words[i] ^ absent) & span(i, from, to)
         if word == 0 {
             continue
         }
@@ -905,23 +913,7 @@ fn cardinality(flips: Runs) -> u64 noalloc {
 
 fn run_bits(flips: Runs) -> List[u64] {
     let mut words: List[u64] = list.filled(1024, 0u64)
-    let mut i = 0u64
-    while i < list.len(flips) {
-        let lo: u64 = int.widen(flips[i])
-        let hi = flip_at(flips, i + 1) - 1
-        let a = lo >> 6
-        let b = hi >> 6
-        let head = 0xffffffffffffffffu64 << (lo & 63)
-        let tail = 0xffffffffffffffffu64 >> (63 - (hi & 63))
-        if a == b {
-            words[a] |= head & tail
-        } else {
-            words[a] |= head
-            list.fill_slice(mut words, a + 1, b - a - 1, 0xffffffffffffffffu64)
-            words[b] |= tail
-        }
-        i += 2
-    }
+    let _ = change_runs(mut words, flips, Union)
     take words
 }
 
@@ -996,7 +988,7 @@ fn add_bits(mut out: Roaring, key: u16, take bits: List[u64], n: u64) {
         append(mut out, key, Bitmap(take bits), n)
     } else if n > 0 {
         let mut values = blank(n)
-        let used = extract(mut values, bits)
+        let used = extract(mut values, 0, bits, 0, 65536, 0)
         add_array(mut out, key, take values, used)
     }
 }
@@ -1016,23 +1008,132 @@ fn add_flips(mut out: Roaring, key: u16, take flips: Runs, used: u64) {
 }
 
 fn two_bitmaps(mut out: Roaring, key: u16, a: List[u64], b: List[u64], mode: Op) {
-    let mut words: List[u64] = list.filled(1024, 0u64)
-    let mut total = 0u64
-    let mut i = 0u64
-    while i < 1024 {
-        let x: Simd[u64, 2] = list.lanes(a, i)
-        let y: Simd[u64, 2] = list.lanes(b, i)
-        let z = match mode {
-            Union => x | y,
-            Intersection => x & y,
-            Difference => x & ~y,
-            Xor => x ^ y,
+    let mut words: List[u64] = list.with_capacity(1024)
+    // One loop for each operation: a choice inside would be made for every block.
+    match mode {
+        Union => for i in 0u64 .. 256 {
+            let z: Simd[u64, 4] = list.lanes(a, 4 * i) | list.lanes(b, 4 * i)
+            list.put_lanes(mut words, z, 4)
+        },
+        Intersection => for i in 0u64 .. 256 {
+            let z: Simd[u64, 4] = list.lanes(a, 4 * i) & list.lanes(b, 4 * i)
+            list.put_lanes(mut words, z, 4)
+        },
+        Difference => for i in 0u64 .. 256 {
+            let z: Simd[u64, 4] = list.lanes(a, 4 * i) & ~list.lanes(b, 4 * i)
+            list.put_lanes(mut words, z, 4)
+        },
+        Xor => for i in 0u64 .. 256 {
+            let z: Simd[u64, 4] = list.lanes(a, 4 * i) ^ list.lanes(b, 4 * i)
+            list.put_lanes(mut words, z, 4)
+        },
+    }
+    let total = count_bits(words)
+    add_bits(mut out, key, take words, total)
+}
+
+// Only the words that the runs reach are counted. `size` is for the bitmap and `width` for the runs.
+// `reversed` is for the runs less the bitmap.
+fn bitmap_runs(
+    mut out: Roaring,
+    key: u16,
+    bits: List[u64],
+    size: u64,
+    flips: Runs,
+    width: u64,
+    mode: Op,
+    reversed: bool,
+) {
+    if mode == Intersection || (mode == Difference && reversed) {
+        let absent = if mode == Intersection {
+            0u64
+        } else {
+            0xffffffffffffffff
         }
-        list.set_lanes(mut words, i, z)
-        total += int.widen(int.count_ones(words[i])) + int.widen(int.count_ones(words[i + 1]))
-        i += 2
+        let common = common_runs(bits, flips)
+        let total = if mode == Intersection {
+            common
+        } else {
+            width - common
+        }
+        if total <= 4096 {
+            let mut values = blank(total)
+            let mut used = 0u64
+            let mut i = 0u64
+            while i < list.len(flips) && used < total {
+                let end = flip_at(flips, i + 1)
+                used = extract(mut values, used, bits, int.widen(flips[i]), end, absent)
+                i += 2
+            }
+            add_array(mut out, key, take values, used)
+            return
+        }
+        two_bitmaps(mut out, key, run_bits(flips), bits, mode)
+        return
+    }
+    let mut words = clone(bits)
+    let common = change_runs(mut words, flips, mode)
+    let total = match mode {
+        Union => size + width - common,
+        Xor => size + width - 2 * common,
+        Difference | Intersection => size - common,
     }
     add_bits(mut out, key, take words, total)
+}
+
+// The bits of word `i` from position `from` up to `to`, where the word holds some of them.
+fn span(i: u64, from: u64, to: u64) -> u64 noalloc {
+    let mut bits = 0xffffffffffffffffu64
+    if i == from >> 6 {
+        bits = bits << (from & 63)
+    }
+    if i == (to - 1) >> 6 {
+        bits &= 0xffffffffffffffffu64 >> (63 - ((to - 1) & 63))
+    }
+    bits
+}
+
+fn common_runs(words: List[u64], flips: Runs) -> u64 noalloc {
+    let mut common = 0u64
+    let mut i = 0u64
+    while i < list.len(flips) {
+        let from: u64 = int.widen(flips[i])
+        let to = flip_at(flips, i + 1)
+        for at in from >> 6 .. ((to - 1) >> 6) + 1 {
+            common += int.widen(int.count_ones(words[at] & span(at, from, to)))
+        }
+        i += 2
+    }
+    common
+}
+
+// Sets the bits in the runs for a union, clears them for a difference and flips them for xor.
+// Returns how many were set before.
+fn change_runs(mut words: List[u64], flips: Runs, mode: Op) -> u64 noalloc {
+    let clear = if mode == Xor {
+        0u64
+    } else {
+        0xffffffffffffffff
+    }
+    let flip = if mode == Difference {
+        0u64
+    } else {
+        0xffffffffffffffff
+    }
+    let mut common = 0u64
+    let mut i = 0u64
+    while i < list.len(flips) {
+        let from: u64 = int.widen(flips[i])
+        let to = flip_at(flips, i + 1)
+        for at in from >> 6 .. ((to - 1) >> 6) + 1 {
+            let old = words[at]
+            let bits = span(at, from, to)
+            common += int.widen(int.count_ones(old & bits))
+            words[at] = (old & ~(bits & clear)) ^ (bits & flip)
+        }
+        i += 2
+    }
+    common
 }
 
 // Copies the values whose bit differs from `absent`.
@@ -1087,7 +1188,7 @@ fn put_bits(mut words: List[u64], xs: List[u16]) noalloc {
 fn count_bits(words: List[u64]) -> u64 noalloc {
     let mut total = 0u64
     for word in words {
-        total += int.widen(int.count_ones(word))
+        total = int.wrapping_add(total, int.widen(int.count_ones(word)))
     }
     total
 }
@@ -1367,11 +1468,11 @@ fn combine_chunk(mut out: Roaring, a: Chunk, b: Chunk, mode: Op) {
         Bitmap(bits) => match b.values {
             Array(ys) => array_bitmap(mut out, k, ys, bits, a.count, mode, true),
             Bitmap(other) => two_bitmaps(mut out, k, bits, other, mode),
-            Run(flips) => two_bitmaps(mut out, k, bits, run_bits(flips), mode),
+            Run(flips) => bitmap_runs(mut out, k, bits, a.count, flips, b.count, mode, false),
         },
         Run(flips) => match b.values {
             Array(ys) => array_runs(mut out, k, ys, flips, mode, true),
-            Bitmap(bits) => two_bitmaps(mut out, k, run_bits(flips), bits, mode),
+            Bitmap(bits) => bitmap_runs(mut out, k, bits, b.count, flips, a.count, mode, true),
             Run(other) => two_runs(mut out, k, flips, other, mode),
         },
     }
@@ -1449,7 +1550,7 @@ pub fn run_optimize(mut s: Roaring) {
         let values = match s.chunks[i].values {
             Bitmap(bits) => {
                 let mut values: List[u16] = list.filled(s.chunks[i].count + SLACK, 0u16)
-                let used = extract(mut values, bits)
+                let used = extract(mut values, 0, bits, 0, 65536, 0)
                 list.truncate(mut values, used)
                 take values
             },
