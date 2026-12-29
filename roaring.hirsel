@@ -121,7 +121,7 @@ fn inside(flips: Runs, x: u16) -> bool noalloc {
         }
         left -= half
     }
-    at & 1 == 0 && flips[at] <= x
+    flips[at] <= x && at & 1 == 0
 }
 
 /// An empty set.
