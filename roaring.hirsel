@@ -13,7 +13,13 @@ type Runs = List[u16]
 // this much room past its last value.
 const SLACK: u64 = 16
 
-type Container: shareable + send = Array(List[u16]) | Bitmap(List[u64]) | Run(Runs)
+type SmallArray = Inline[u16, 16]
+
+type Container: shareable + send =
+    Array(List[u16])
+    | Small(SmallArray)
+    | Bitmap(List[u64])
+    | Run(Runs)
 
 type Chunk: shareable + send {
     key: u16,
@@ -26,21 +32,20 @@ pub opaque type Roaring: shareable + send {
     cardinality: u64,
 }
 
-fn encode(take values: List[u16]) -> Container {
-    let count = list.len(values)
-    if count > 0 {
-        let mut flips: Runs = list.filled(2 * count + SLACK, 0u16)
-        let used = flips_of(mut flips, values)
-        if used < order.min(count, 4096) {
-            return Run(clone(list.slice(flips, 0, used)))
-        }
+fn array_values(c: Chunk) -> View[List[u16]] in c noalloc {
+    match c.values {
+        Array(xs) => xs,
+        Small(xs) => list.slice(inline.as_list(xs), 0, c.count),
+        Bitmap(..) | Run(..) => fail("expected array"),
     }
-    if count > 4096 {
-        let mut bits: List[u64] = list.filled(1024, 0u64)
-        put_bits(mut bits, values)
-        return Bitmap(take bits)
-    }
-    Array(take values)
+}
+
+// The input has at least SLACK extra lanes, so the final block can extend past the last value.
+fn small_array(xs: List[u16]) -> Container noalloc {
+    let mut values: SmallArray = [0; 16]
+    inline.set_lanes(mut values, 0, (list.lanes(xs, 0) : Simd[u16, 8]))
+    inline.set_lanes(mut values, 8, (list.lanes(xs, 8) : Simd[u16, 8]))
+    Small(values)
 }
 
 fn chunk_of(chunks: List[Chunk], key: u16) -> Option[View[Chunk]] in chunks noalloc {
@@ -127,6 +132,8 @@ pub fn from_sorted(values: List[u32]) -> Result[Roaring, u64] {
             let mut bits: List[u64] = list.filled(1024, 0u64)
             put_bits(mut bits, list.slice(lows, 0, used))
             Bitmap(take bits)
+        } else if used <= 16 {
+            small_array(lows)
         } else {
             Array(clone(list.slice(lows, 0, used)))
         }
@@ -175,7 +182,8 @@ pub fn contains(s: Roaring, value: u32) -> bool noalloc {
     let low: u16 = int.truncate(value)
     let mut lo = 0u64
     match c.values {
-        Array(xs) => {
+        Array(..) | Small(..) => {
+            let xs = array_values(c)
             let mut hi = list.len(xs)
             while lo < hi {
                 let mid = lo + (hi - lo) / 2
@@ -210,7 +218,8 @@ pub fn for_each(s: Roaring, visit: scoped fn(u32)) {
     for chunk in s.chunks {
         let base: u32 = int.widen(chunk.key) << 16
         match chunk.values {
-            Array(xs) => {
+            Array(..) | Small(..) => {
+                let xs = array_values(chunk)
                 for x in xs {
                     visit(base | int.widen(x))
                 }
@@ -248,7 +257,8 @@ pub fn to_list(s: Roaring) -> List[u32] {
     for chunk in s.chunks {
         let base: u32 = int.widen(chunk.key) << 16
         match chunk.values {
-            Array(xs) => {
+            Array(..) | Small(..) => {
+                let xs = array_values(chunk)
                 used = widen_values(mut out, used, xs, base)
             },
             Run(flips) => {
@@ -978,6 +988,8 @@ fn add_array(mut out: Roaring, key: u16, take values: List[u16], used: u64) {
         let mut bits: List[u64] = list.filled(1024, 0u64)
         put_bits(mut bits, list.slice(values, 0, used))
         append(mut out, key, Bitmap(take bits), used)
+    } else if used > 0 && used <= 16 {
+        append(mut out, key, small_array(values), used)
     } else if used > 0 {
         append(mut out, key, Array(trim(take values, used)), used)
     }
@@ -1323,9 +1335,8 @@ fn two_arrays(mut out: Roaring, key: u16, a: List[u16], b: List[u16], mode: Op) 
         add_bits(mut out, key, take words, total)
         return
     }
-    // Combined on the stack, so that the result takes one allocation of its exact size and an empty
-    // one takes none.
-    if n <= SHORT && (mode == Union || mode == Xor || na < 8 || nb < 8) {
+    // Merge on the stack. Only results too long for the chunk need a separate allocation.
+    if n <= SHORT {
         let mut held: Inline[u16, 64] = [0; 64]
         let used = match mode {
             Union => short_merge(mut held, a, b, 1),
@@ -1334,8 +1345,13 @@ fn two_arrays(mut out: Roaring, key: u16, a: List[u16], b: List[u16], mode: Op) 
             Difference => short_rest(mut held, a, b),
         }
         if used > 0 {
-            let values = list.slice(inline.as_list(held), 0, used)
-            append(mut out, key, Array(clone(values)), used)
+            let xs = inline.as_list(held)
+            let values = if used <= 16 {
+                small_array(xs)
+            } else {
+                Array(clone(list.slice(xs, 0, used)))
+            }
+            append(mut out, key, take values, used)
         }
         return
     }
@@ -1361,10 +1377,12 @@ fn two_arrays(mut out: Roaring, key: u16, a: List[u16], b: List[u16], mode: Op) 
 
 // The values in both of two short lists.
 fn short_common(mut held: Inline[u16, 64], a: List[u16], b: List[u16]) -> u64 noalloc {
+    let na = list.len(a)
+    let nb = list.len(b)
     let mut used = 0u64
     let mut i = 0u64
     let mut j = 0u64
-    while i < list.len(a) && j < list.len(b) {
+    while i < na && j < nb {
         let x = a[i]
         let y = b[j]
         if x < y {
@@ -1383,27 +1401,23 @@ fn short_common(mut held: Inline[u16, 64], a: List[u16], b: List[u16]) -> u64 no
 
 // The values of `a` that are not in `b`, for two short lists.
 fn short_rest(mut held: Inline[u16, 64], a: List[u16], b: List[u16]) -> u64 noalloc {
+    let na = list.len(a)
+    let nb = list.len(b)
     let mut used = 0u64
     let mut i = 0u64
     let mut j = 0u64
-    while i < list.len(a) && j < list.len(b) {
+    while i < na && j < nb {
         let x = a[i]
         let y = b[j]
-        held[used & 63] = x
-        used += if x < y {
-            1
+        if x < y {
+            held[used & 63] = x
+            used += 1
+            i += 1
+        } else if y < x {
+            j += 1
         } else {
-            0
-        }
-        i += if x <= y {
-            1
-        } else {
-            0
-        }
-        j += if y <= x {
-            1
-        } else {
-            0
+            i += 1
+            j += 1
         }
     }
     put_rest(mut held, used, a, i)
@@ -1411,30 +1425,32 @@ fn short_rest(mut held: Inline[u16, 64], a: List[u16], b: List[u16]) -> u64 noal
 
 // The values of two short lists. One in both is kept when `twice` is 1 and left out when it is 0.
 fn short_merge(mut held: Inline[u16, 64], a: List[u16], b: List[u16], twice: u64) -> u64 noalloc {
+    let na = list.len(a)
+    let nb = list.len(b)
     let mut used = 0u64
     let mut i = 0u64
     let mut j = 0u64
-    while i < list.len(a) && j < list.len(b) {
+    while i < na {
+        if j == nb {
+            return put_rest(mut held, used, a, i)
+        }
         let x = a[i]
         let y = b[j]
-        held[used & 63] = order.min(x, y)
-        used += if x == y {
-            twice
+        if x < y {
+            held[used & 63] = x
+            used += 1
+            i += 1
+        } else if y < x {
+            held[used & 63] = y
+            used += 1
+            j += 1
         } else {
-            1
-        }
-        i += if x <= y {
-            1
-        } else {
-            0
-        }
-        j += if y <= x {
-            1
-        } else {
-            0
+            held[used & 63] = x
+            used += twice
+            i += 1
+            j += 1
         }
     }
-    used = put_rest(mut held, used, a, i)
     put_rest(mut held, used, b, j)
 }
 
@@ -1457,25 +1473,37 @@ fn put_rest(mut held: Inline[u16, 64], to: u64, xs: List[u16], from: u64) -> u64
     used
 }
 
+fn combine_array(mut out: Roaring, key: u16, xs: List[u16], b: Chunk, mode: Op) {
+    match b.values {
+        Array(ys) => two_arrays(mut out, key, xs, ys, mode),
+        Small(ys) => two_arrays(mut out, key, xs, list.slice(inline.as_list(ys), 0, b.count), mode),
+        Bitmap(bits) => array_bitmap(mut out, key, xs, bits, b.count, mode, false),
+        Run(flips) => array_runs(mut out, key, xs, flips, mode, false),
+    }
+}
+
 fn combine_chunk(mut out: Roaring, a: Chunk, b: Chunk, mode: Op) {
     let k = a.key
     match a.values {
-        Array(xs) => match b.values {
-            Array(ys) => two_arrays(mut out, k, xs, ys, mode),
-            Bitmap(bits) => array_bitmap(mut out, k, xs, bits, b.count, mode, false),
-            Run(flips) => array_runs(mut out, k, xs, flips, mode, false),
-        },
+        Array(xs) => combine_array(mut out, k, xs, b, mode),
+        Small(xs) => combine_array(mut out, k, list.slice(inline.as_list(xs), 0, a.count), b, mode),
         Bitmap(bits) => match b.values {
-            Array(ys) => array_bitmap(mut out, k, ys, bits, a.count, mode, true),
+            Array(..)
+                | Small(..) => array_bitmap(mut out, k, array_values(b), bits, a.count, mode, true),
             Bitmap(other) => two_bitmaps(mut out, k, bits, other, mode),
             Run(flips) => bitmap_runs(mut out, k, bits, a.count, flips, b.count, mode, false),
         },
         Run(flips) => match b.values {
-            Array(ys) => array_runs(mut out, k, ys, flips, mode, true),
+            Array(..) | Small(..) => array_runs(mut out, k, array_values(b), flips, mode, true),
             Bitmap(bits) => bitmap_runs(mut out, k, bits, b.count, flips, a.count, mode, true),
             Run(other) => two_runs(mut out, k, flips, other, mode),
         },
     }
+}
+
+fn copy_chunk(mut out: Roaring, c: Chunk) {
+    out.cardinality += c.count
+    list.push(mut out.chunks, clone(c))
 }
 
 fn combine(a: Roaring, b: Roaring, mode: Op) -> Roaring {
@@ -1483,33 +1511,45 @@ fn combine(a: Roaring, b: Roaring, mode: Op) -> Roaring {
     let nb = list.len(b.chunks)
     let keep_a = mode != Intersection
     let keep_b = mode == Union || mode == Xor
-    let cap = if keep_b {
-        na + nb
-    } else if keep_a {
-        na
+    let mut out = if keep_a {
+        let cap = if keep_b {
+            na + nb
+        } else {
+            na
+        }
+        Roaring(chunks: list.with_capacity(cap), cardinality: 0)
     } else {
-        order.min(na, nb)
+        new()
     }
-    let mut out = Roaring(chunks: list.with_capacity(cap), cardinality: 0)
     let mut i = 0u64
     let mut j = 0u64
-    while i < na || j < nb {
-        if j == nb || (i < na && a.chunks[i].key < b.chunks[j].key) {
+    while i < na && j < nb {
+        let x = a.chunks[i].key
+        let y = b.chunks[j].key
+        if x < y {
             if keep_a {
-                out.cardinality += a.chunks[i].count
-                list.push(mut out.chunks, clone(a.chunks[i]))
+                copy_chunk(mut out, a.chunks[i])
             }
             i += 1
-        } else if i == na || b.chunks[j].key < a.chunks[i].key {
+        } else if y < x {
             if keep_b {
-                out.cardinality += b.chunks[j].count
-                list.push(mut out.chunks, clone(b.chunks[j]))
+                copy_chunk(mut out, b.chunks[j])
             }
             j += 1
         } else {
             combine_chunk(mut out, a.chunks[i], b.chunks[j], mode)
             i += 1
             j += 1
+        }
+    }
+    if keep_a {
+        for k in i .. na {
+            copy_chunk(mut out, a.chunks[k])
+        }
+    }
+    if keep_b {
+        for k in j .. nb {
+            copy_chunk(mut out, b.chunks[k])
         }
     }
     take out
@@ -1539,24 +1579,31 @@ pub fn intersect_with(mut dst: Roaring, other: Roaring) {
     dst = intersect(dst, other)
 }
 
-/// Re-encodes each chunk after values have been built or changed.
+fn as_runs(values: List[u16]) -> Option[Runs] {
+    let count = list.len(values)
+    let mut flips = blank(2 * count)
+    let used = flips_of(mut flips, values)
+    if used < order.min(count, 4096) {
+        Some(clone(list.slice(flips, 0, used)))
+    } else {
+        None
+    }
+}
+
+/// Uses runs when they require fewer u16 entries than the array or bitmap.
 pub fn run_optimize(mut s: Roaring) {
-    let mut i = 0u64
-    while i < list.len(s.chunks) {
-        if let Run(_) = s.chunks[i].values {
-            i += 1
-            continue
-        }
-        let values = match s.chunks[i].values {
+    for i in 0u64 .. list.len(s.chunks) {
+        let runs = match s.chunks[i].values {
             Bitmap(bits) => {
-                let mut values: List[u16] = list.filled(s.chunks[i].count + SLACK, 0u16)
-                let used = extract(mut values, 0, bits, 0, 65536, 0)
-                list.truncate(mut values, used)
-                take values
+                let mut values = blank(s.chunks[i].count)
+                let n = extract(mut values, 0, bits, 0, 65536, 0)
+                as_runs(list.slice(values, 0, n))
             },
-            Array(values) | Run(values) => clone(values),
+            Array(..) | Small(..) => as_runs(array_values(s.chunks[i])),
+            Run(..) => None,
         }
-        s.chunks[i].values = encode(take values)
-        i += 1
+        if let Some(flips) = take runs {
+            s.chunks[i].values = Run(take flips)
+        }
     }
 }

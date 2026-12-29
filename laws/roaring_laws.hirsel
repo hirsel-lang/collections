@@ -86,7 +86,10 @@ fn compare(a: List[u32], b: List[u32]) {
     list.sort_ordered(mut either)
     list.sort_ordered(mut one)
     check(roaring.union(left, right), either)
-    check(roaring.xor(left, right), one)
+    let mut exclusive = roaring.xor(left, right)
+    check(exclusive, one)
+    roaring.run_optimize(mut exclusive)
+    check(roaring.xor(exclusive, right), a)
     check(roaring.difference(left, right), diff)
     check(roaring.intersect(left, right), both)
     roaring.intersect_with(mut left, right)
@@ -128,8 +131,8 @@ fn sorted_model_covers_container_shapes_and_boundary() -> Result[(), String] {
     let whole = steps(65536, 1, false, 0)
     compare(whole, shape(2, 3))
     compare(shape(2, 3), whole)
-    // Lengths around a block of eight, and one side much longer.
-    let lengths: List[u64] = [1, 7, 8, 9, 15, 16, 17, 60, 700]
+    // Cover the lane, inline storage and combined stack merge boundaries, plus skewed inputs.
+    let lengths: List[u64] = [1, 7, 8, 9, 15, 16, 17, 23, 24, 25, 60, 700]
     for l in lengths {
         for r in lengths {
             for gaps in [(2u32, 2u32), (2u32, 5u32), (5u32, 2u32), (5u32, 5u32)] {
