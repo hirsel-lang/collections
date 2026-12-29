@@ -51,30 +51,29 @@ fn small_array(xs: List[u16]) -> Container noalloc {
 // The place of the chunk with this key, or the length when there is none. Without a gap in the keys
 // the distance from the first key is the place.
 fn chunk_at(chunks: List[Chunk], key: u16) -> u64 noalloc {
-    let mut at = 0u64
-    let mut left = list.len(chunks)
-    if left == 0 || key < chunks[0].key {
-        return left
+    let n = list.len(chunks)
+    if n == 0 || key < chunks[0].key {
+        return n
     }
     let near: u64 = int.widen(key - chunks[0].key)
-    if near < left && chunks[near].key == key {
+    if near < n && chunks[near].key == key {
         return near
     }
-    while left > 1 {
-        let half = left / 2
-        let middle = at + half
-        at = if chunks[middle].key <= key {
-            middle
-        } else {
-            at
+    let mut low = 0u64
+    let mut high = order.min(near, n)
+    while low < high {
+        let middle = (low + high) / 2
+        let found = chunks[middle].key
+        if found == key {
+            return middle
         }
-        left -= half
+        if found < key {
+            low = middle + 1
+        } else {
+            high = middle
+        }
     }
-    if chunks[at].key == key {
-        at
-    } else {
-        list.len(chunks)
-    }
+    n
 }
 
 // Whether the ascending values hold x. The halving steps take no branch on a value, since a
