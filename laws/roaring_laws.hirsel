@@ -4,7 +4,7 @@ fn shape(kind: u64, shift: u32) -> List[u32] {
         return take xs
     }
     if kind == 4 {
-        for base in [0u32, 65536u32, 0xffff0000u32] {
+        for base in [0u32, 65536u32, 0x30000u32, 0x40000u32, 0xffff0000u32] {
             for i in 0u32 .. 2048 {
                 let x = base + shift + i * 5
                 list.push(mut xs, x)

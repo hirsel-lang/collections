@@ -48,11 +48,17 @@ fn small_array(xs: List[u16]) -> Container noalloc {
     Small(values)
 }
 
-fn chunk_of(chunks: List[Chunk], key: u16) -> Option[View[Chunk]] in chunks noalloc {
+// The place of the chunk with this key, or the length when there is none. Without a gap in the keys
+// the distance from the first key is the place.
+fn chunk_at(chunks: List[Chunk], key: u16) -> u64 noalloc {
     let mut at = 0u64
     let mut left = list.len(chunks)
-    if left == 0 {
-        return None
+    if left == 0 || key < chunks[0].key {
+        return left
+    }
+    let near: u64 = int.widen(key - chunks[0].key)
+    if near < left && chunks[near].key == key {
+        return near
     }
     while left > 1 {
         let half = left / 2
@@ -65,9 +71,9 @@ fn chunk_of(chunks: List[Chunk], key: u16) -> Option[View[Chunk]] in chunks noal
         left -= half
     }
     if chunks[at].key == key {
-        Some(chunks[at])
+        at
     } else {
-        None
+        list.len(chunks)
     }
 }
 
@@ -228,12 +234,14 @@ pub fn is_empty(s: Roaring) -> bool noalloc {
 }
 
 pub fn contains(s: Roaring, value: u32) -> bool noalloc {
-    let Some(c) = chunk_of(s.chunks, int.truncate(value >> 16)) else {
+    let at = chunk_at(s.chunks, int.truncate(value >> 16))
+    if at >= list.len(s.chunks) {
         return false
     }
     let low: u16 = int.truncate(value)
-    match c.values {
-        Array(..) | Small(..) => holds(array_values(c), low),
+    match s.chunks[at].values {
+        Array(xs) => holds(xs, low),
+        Small(xs) => holds(list.slice(inline.as_list(xs), 0, s.chunks[at].count), low),
         Run(flips) => inside(flips, low),
         Bitmap(bits) => {
             let x: u64 = int.widen(low)
