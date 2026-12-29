@@ -180,12 +180,12 @@ fn first_span[T](r: Ring[T]) -> u64 noalloc {
 
 /// Drops all elements in front-to-back order while preserving the fixed capacity.
 pub fn clear[T](mut r: Ring[T]) {
-    let cap = list.len(r.slots)
-    let mut i: u64 = 0
-    while i < r.count {
-        let idx = ring_slot(r.head, i, cap)
+    let first = first_span(r)
+    for idx in r.head .. int.wrapping_add(r.head, first) {
         let _ = replace(mut r.slots[idx], None)
-        i += 1
+    }
+    for idx in 0u64 .. int.wrapping_sub(r.count, first) {
+        let _ = replace(mut r.slots[idx], None)
     }
     r.head = 0
     r.count = 0
@@ -215,15 +215,17 @@ pub fn to_list[T: shareable](r: Ring[T]) -> List[T] {
 
 /// Moves all elements out into a `List[T]` in front-to-back order, leaving `r` empty with capacity preserved.
 pub fn drain_to_list[T](mut r: Ring[T]) -> List[T] {
-    let cap = list.len(r.slots)
+    let first = first_span(r)
     let mut out: List[T] = list.with_capacity(r.count)
-    let mut i: u64 = 0
-    while i < r.count {
-        let idx = ring_slot(r.head, i, cap)
+    for idx in r.head .. int.wrapping_add(r.head, first) {
         if let Some(take v) = replace(mut r.slots[idx], None) {
             list.push(mut out, take v)
         }
-        i += 1
+    }
+    for idx in 0u64 .. int.wrapping_sub(r.count, first) {
+        if let Some(take v) = replace(mut r.slots[idx], None) {
+            list.push(mut out, take v)
+        }
     }
     r.head = 0
     r.count = 0
