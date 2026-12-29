@@ -1350,6 +1350,27 @@ fn two_arrays(mut out: Roaring, key: u16, a: List[u16], b: List[u16], mode: Op) 
         add_bits(mut out, key, take words, total)
         return
     }
+    // Merged in the chunk itself: copying lanes just written one at a time stalls. Intersections are
+    // often empty, so they add a chunk only once they have a value.
+    if n <= 16 && mode != Intersection {
+        let at = list.len(out.chunks)
+        list.push(mut out.chunks, Chunk(key: key, values: Small([0; 16]), count: 0))
+        let mut used = 0u64
+        if let Small(mut held) = out.chunks[at].values {
+            used = match mode {
+                Union => tiny_merge(mut held, a, b, 1, 1),
+                Xor => tiny_merge(mut held, a, b, 0, 1),
+                Difference | Intersection => tiny_merge(mut held, a, b, 0, 0),
+            }
+        }
+        if used == 0 {
+            list.truncate(mut out.chunks, at)
+        } else {
+            out.chunks[at].count = used
+            out.cardinality += used
+        }
+        return
+    }
     // Merge on the stack. Only results too long for the chunk need a separate allocation.
     if n <= SHORT {
         let mut held: Inline[u16, 64] = [0; 64]
@@ -1388,6 +1409,53 @@ fn two_arrays(mut out: Roaring, key: u16, a: List[u16], b: List[u16], mode: Op) 
         Xor => merge_values(mut values, a, b, true),
     }
     add_array(mut out, key, take values, used)
+}
+
+// Merges two lists that hold at most 16 values together. Values in `a` only are kept, those in both
+// when `both` is 1 and those in `b` only when `right` is 1.
+fn tiny_merge(
+    mut held: SmallArray,
+    a: List[u16],
+    b: List[u16],
+    both: u64,
+    right: u64,
+) -> u64 noalloc {
+    let na = list.len(a)
+    let nb = list.len(b)
+    let mut used = 0u64
+    let mut i = 0u64
+    let mut j = 0u64
+    while i < na && j < nb {
+        let x = a[i]
+        let y = b[j]
+        if x < y {
+            held[used & 15] = x
+            used += 1
+            i += 1
+        } else if y < x {
+            held[used & 15] = y
+            used += right
+            j += 1
+        } else {
+            held[used & 15] = x
+            used += both
+            i += 1
+            j += 1
+        }
+    }
+    while i < na {
+        held[used & 15] = a[i]
+        used += 1
+        i += 1
+    }
+    if right == 1 {
+        while j < nb {
+            held[used & 15] = b[j]
+            used += 1
+            j += 1
+        }
+    }
+    used
 }
 
 // The values in both of two short lists.
