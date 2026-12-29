@@ -1,0 +1,97 @@
+type Batch: shareable + cross {
+    service: Bytes,
+    micros: List[u32],
+}
+
+type Report: plain + cross {
+    counts: Inline[u64, 256],
+    totals: Inline[u64, 256],
+}
+
+fn empty() -> Report {
+    Report(counts: [0; 256], totals: [0; 256])
+}
+
+type Piece = collections.reduce.Partial[Report, ()]
+
+fn fold(take batch: Shared[Batch], lo: u64, hi: u64) -> Piece {
+    let mut r = empty()
+    for i in lo .. hi {
+        let id: u64 = int.widen(batch.service[i])
+        r.counts[id] += 1
+        r.totals[id] += int.widen(batch.micros[i])
+    }
+    Ready(r)
+}
+
+fn merge(mut r: Report, take part: Report) {
+    for id in 0u64 .. 256 {
+        r.counts[id] += part.counts[id]
+        r.totals[id] += part.totals[id]
+    }
+}
+
+pub fn main(t: Tasks, c: Cores, input: Stdin, out: Stdout) -> Result[(), Exit] waits {
+    let plan = collections.reduce.Plan(
+        block_rows: 4096,
+        max_partials: 4,
+        workers: 1u64 + int.widen(cores.available(c)),
+    )
+    let mut report = empty()
+    let mut raw: Bytes = list.with_capacity(65536 * 5)
+    let mut eof = false
+    while !eof {
+        list.clear(mut raw)
+        while list.len(raw) < 65536 * 5 {
+            if (stdin.read(input, mut raw, Never) ?=> |_| Exit(status: 1)) == 0 {
+                eof = true
+                break
+            }
+        }
+        let rows = list.len(raw) / 5
+        if rows * 5 != list.len(raw) {
+            return Error(Exit(status: 2))
+        }
+        let mut service: Bytes = list.with_capacity(rows)
+        let mut micros: List[u32] = list.with_capacity(rows)
+        for i in 0u64 .. rows {
+            list.push(mut service, raw[5 * i])
+            list.push(mut micros, list.word_le(raw, 5 * i + 1))
+        }
+        let batch = shared.new(Batch(service: take service, micros: take micros))
+        report = collections.reduce.partition(
+            rows,
+            plan,
+            report,
+            scoped fn(lo: u64, hi: u64) -> Piece {
+                fold(shared.share(batch), lo, hi)
+            },
+            scoped fn(lo: u64, hi: u64) -> Result[Task[Piece], Capacity] {
+                match task.try_spawn_unit_on(
+                    t,
+                    c,
+                    bytes 262144,
+                    shared.share(batch),
+                    lo,
+                    hi,
+                    fold,
+                ) {
+                    Ok(take h) => Ok(take h),
+                    Error((cap, _)) => Error(cap),
+                }
+            },
+            fn(take h: Task[Piece]) -> Result[Piece, JoinError] waits {
+                task.join(take h)
+            },
+            merge,
+        )
+            ?=> |_| Exit(status: 3)
+    }
+    for id in 0u64 .. 256 {
+        if report.counts[id] != 0 {
+            stdout.write(out, "\(id)\t\(report.counts[id])\t\(report.totals[id])\n")
+                ?=> |_| Exit(status: 1)
+        }
+    }
+    Ok(())
+}

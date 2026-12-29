@@ -1,0 +1,107 @@
+type Piece = reduce.Partial[Bytes, u64]
+
+fn slice(take xs: Shared[Bytes], lo: u64, hi: u64, mode: u64) -> Piece {
+    if mode == 1 {
+        if lo == 1 {
+            return Stopped(lo)
+        }
+        if lo > 1 {
+            loop {
+                task.check_cancel()
+            }
+        }
+    }
+    if mode == 2 && lo == 1 {
+        fail("bad column")
+    }
+    Ready(clone(list.slice(xs, lo, hi)))
+}
+
+fn collect(
+    t: Tasks,
+    c: Cores,
+    xs: Shared[Bytes],
+    n: u64,
+    p: reduce.Plan,
+    mode: u64,
+    mut merges: u64,
+) -> Result[Bytes, reduce.Fault[u64]] waits {
+    let budget = if mode == 3 {
+        268435456u64
+    } else {
+        65536u64
+    }
+    reduce.partition(
+        n,
+        p,
+        b"+",
+        scoped fn(lo: u64, hi: u64) -> Piece {
+            slice(shared.share(xs), lo, hi, mode)
+        },
+        scoped fn(lo: u64, hi: u64) -> Result[Task[Piece], Capacity] {
+            match task.try_spawn_unit_on(
+                t,
+                c,
+                bytes budget,
+                shared.share(xs),
+                lo,
+                hi,
+                mode,
+                slice,
+            ) {
+                Ok(take h) => Ok(take h),
+                Error((cap, _)) => Error(cap),
+            }
+        },
+        fn(take h: Task[Piece]) -> Result[Piece, JoinError] waits {
+            task.join(take h)
+        },
+        scoped fn(mut a: Bytes, take b: Bytes) {
+            merges += 1
+            list.append(mut a, b)
+        },
+    )
+}
+
+@test
+fn ordered_ranges_and_cleanup(tasks: Tasks, pool: Cores) -> Result[(), String] waits {
+    let source = shared.new(b"abcdghijjklmnop")
+    let available = cores.available(pool)
+    assert(available >= 3)
+    for n in 0u64 .. list.len(source) + 1 {
+        for width in [1u64, 2u64, 3u64, 4u64, 17u64] {
+            let plan = reduce.Plan(
+                block_rows: 2,
+                max_partials: 5,
+                workers: order.min(width, 1u64 + int.widen(available)),
+            )
+            let mut merges = 0u64
+            let Ok(take result) = collect(tasks, pool, source, n, plan, 0, mut merges) else {
+                return Error("unexpected refusal")
+            }
+            assert(merges == order.min(5u64, (n + 1) / 2))
+            assert(result[0] == 43)
+            assert(list.slice(result, 1, list.len(result)) == list.slice(source, 0, n))
+            assert(cores.available(pool) == available)
+        }
+    }
+    let mut p = reduce.Plan(block_rows: 1, max_partials: 4, workers: 4)
+    let mut merges = 0u64
+    let Error(Rejected(1)) = collect(tasks, pool, source, 4, p, 1, mut merges) else {
+        return Error("expected first rejected range")
+    }
+    assert(merges == 1 && cores.available(pool) == available)
+    let Error(Worker(Failed(_))) = collect(tasks, pool, source, 4, p, 2, mut merges) else {
+        return Error("missing worker failure")
+    }
+    assert(cores.available(pool) == available)
+    let Error(Refused(_)) = collect(tasks, pool, source, 4, p, 3, mut merges) else {
+        return Error("expected byte refusal")
+    }
+    assert(cores.available(pool) == available)
+    p.workers = 0
+    let Error(InvalidPlan) = collect(tasks, pool, source, 4, p, 0, mut merges) else {
+        return Error("expected invalid plan")
+    }
+    Ok(())
+}

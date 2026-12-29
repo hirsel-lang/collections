@@ -1,0 +1,83 @@
+/// The tree depends on block_rows and max_partials only. workers includes the caller.
+pub type Plan: plain + cross {
+    block_rows: u64,
+    max_partials: u64,
+    workers: u64,
+}
+
+pub type Fault[E] = InvalidPlan | Refused(Capacity) | Worker(JoinError) | Rejected(E)
+
+type Layout: plain + cross {
+    rows: u64,
+    block_rows: u64,
+    blocks: u64,
+    parts: u64,
+}
+
+fn span(layout: Layout, i: u64) -> (u64, u64) {
+    let (a, b) = task.part_range(layout.blocks, layout.parts, i)
+    let end = if b == layout.blocks {
+        layout.rows
+    } else {
+        b * layout.block_rows
+    }
+    (a * layout.block_rows, end)
+}
+
+pub type Partial[A: cross, E: cross]: cross = Ready(A) | Stopped(E)
+
+/// Divide the input into block_rows-sized blocks (short final block allowed).
+/// Distribute these contiguously with task.part_range over min(blocks, max_partials).
+/// Fold each such range once, then merge into initial from left to right. Empty input
+/// returns initial. Use a deterministic fold and merge. No associativity is assumed.
+/// The caller runs the first ranges and joins helpers in range order. On error
+/// outstanding helpers are cancelled and joined. Long folds should check cancellation.
+/// Supply start and join from the caller so only users of parallel execution
+/// need task authority. start must evaluate the same fold as the caller.
+pub fn partition[A: cross, E: cross](
+    rows: u64,
+    plan: Plan,
+    take initial: A,
+    fold: scoped fn(u64, u64) -> Partial[A, E],
+    start: scoped fn(u64, u64) -> Result[Task[Partial[A, E]], Capacity],
+    join: fn(take Task[Partial[A, E]]) -> Result[Partial[A, E], JoinError] waits,
+    merge: scoped fn(mut A, take A),
+) -> Result[A, Fault[E]] waits {
+    if plan.block_rows == 0 || plan.max_partials == 0 || plan.workers == 0 {
+        return Error(InvalidPlan)
+    }
+    if rows == 0 {
+        return Ok(take initial)
+    }
+    let blocks = 1 + (rows - 1) / plan.block_rows
+    let parts = order.min(blocks, plan.max_partials)
+    let layout = Layout(rows, block_rows: plan.block_rows, blocks, parts)
+    let width = order.min(plan.workers, parts)
+    let mut jobs: List[Task[Partial[A, E]]] = list.with_capacity(width - 1)
+    let mut acc = take initial
+    let mut first = 0u64
+    while first < parts {
+        let end = first + order.min(width, parts - first)
+        let mut i = end - 1
+        while i > first {
+            let (lo, hi) = span(layout, i)
+            let handle = start(lo, hi) ?=> |cap| Refused(cap)
+            list.push(mut jobs, take handle)
+            i -= 1
+        }
+        let (lo, hi) = span(layout, first)
+        match fold(lo, hi) {
+            Ready(take value) => merge(mut acc, take value),
+            Stopped(take e) => return Error(Rejected(take e)),
+        }
+        while let Some(take job) = list.pop(mut jobs) {
+            match join(take job) {
+                Ok(Ready(take value)) => merge(mut acc, take value),
+                Ok(Stopped(take e)) => return Error(Rejected(take e)),
+                Error(take e) => return Error(Worker(take e)),
+            }
+        }
+        first = end
+    }
+    Ok(take acc)
+}
