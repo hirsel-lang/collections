@@ -1,0 +1,154 @@
+type Sale {
+    region: String,
+    product: u64,
+    units: u64
+}
+
+fn product(s: Sale) -> u64 {
+    s.product
+}
+
+fn region_key(s: Sale, emit: scoped fn(String)) {
+    emit(s.region)
+}
+
+fn zero(_key: u64) -> u64 {
+    0
+}
+
+fn add(mut total: u64, i: u64, s: Sale) -> Result[(), u64] {
+    let Some(next) = int.checked_add(total, s.units) else {
+        return Error(i)
+    }
+    total = next
+    Ok(())
+}
+
+@test
+fn borrowed_keys_and_empty_input() {
+    let rows: List[
+        Sale,
+    ] = [Sale(region: "East", product: 9, units: 120), Sale(region: "West", product: 9, units: 95)]
+    let mut count = 0u64
+    projection.visit(
+        rows,
+        region_key,
+        scoped fn(i: u64, k: String, s: Sale) {
+            assert(i == count && k == rows[i].region && s.units == rows[i].units)
+            count += 1
+        },
+    )
+    let empty: List[Sale] = []
+    projection.visit(
+        empty,
+        region_key,
+        scoped fn(_i: u64, _k: String, _s: Sale) {
+            count += 1
+        },
+    )
+    assert(count == 2)
+    assert(map.is_empty(result.unwrap(projection.unique(empty, product))))
+    assert(list.is_empty(projection.group_by(empty, 100, product)))
+    assert(list.is_empty(result.unwrap(projection.fold_ordered(empty, 0, product, zero, add))))
+}
+
+@test
+fn combining_regions_or_refusing_a_duplicate() {
+    let rows: List[
+        Sale,
+    ] = [Sale(region: "East", product: 9, units: 120), Sale(region: "West", product: 9, units: 95)]
+    let totals = result.unwrap(projection.fold_ordered(rows, 1, product, zero, add))
+    assert(list.len(totals) == 1 && totals[0].key == 9 && totals[0].value == 215)
+    let Error(d) = projection.unique(rows, product) else {
+        fail("region was dropped")
+    }
+    assert(d.first == 0 && d.second == 1 && d.key == 9)
+}
+
+@test
+fn exact_and_late_duplicates_stop_at_the_first_conflict() {
+    let mut keys: List[u64] = []
+    for i in 0u64 .. 4096 {
+        list.push(mut keys, i)
+    }
+    let identity = fn(x: u64) -> u64 {
+        x
+    }
+    let index = result.unwrap(projection.unique(keys, identity))
+    for i in keys {
+        assert(option.copied(map.get(index, i)) == Some(i))
+    }
+    list.push(mut keys, 37)
+    list.push(mut keys, 0)
+    let mut calls = 0u64
+    let Error(d) = projection.unique(
+        keys,
+        scoped fn(x: u64) -> u64 {
+            calls += 1;
+            x
+        },
+    ) else {
+        fail("duplicate accepted")
+    }
+    assert(d.key == 37 && d.first == 37 && d.second == 4096 && calls == 4097)
+    let Error(exact) = projection.unique([91u64, 91u64], identity) else {
+        fail("exact duplicate")
+    }
+    assert(exact.key == 91 && exact.first == 0 && exact.second == 1)
+}
+
+@test
+fn first_seen_keys_and_noncommutative_fold() {
+    let rows: List[
+        Sale,
+    ] = [
+        Sale(region: "a", product: 9, units: 3),
+        Sale(region: "b", product: 1, units: 5),
+        Sale(region: "c", product: 9, units: 7),
+        Sale(region: "d", product: 9, units: 8),
+        Sale(region: "e", product: 1, units: 6),
+    ]
+    for hint in [0u64, 1u64, 2u64, 99u64] {
+        let groups = projection.group_by(rows, hint, product)
+        assert(list.len(groups) == 2)
+        assert(groups[0].key == 9 && groups[0].value == [0u64, 2u64, 3u64])
+        assert(groups[1].key == 1 && groups[1].value == [1u64, 4u64])
+        let mut seeds: List[u64] = []
+        let mut next = 0u64
+        let folded = result
+            .unwrap(projection.fold_ordered(
+            rows,
+            hint,
+            product,
+            scoped fn(k: u64) -> u64 {
+                list.push(mut seeds, k);
+                0
+            },
+            scoped fn(mut sum: u64, i: u64, row: Sale) -> Result[(), ()] {
+                assert(next == i)
+                next += 1
+                sum = sum * 10 + row.units
+                Ok(())
+            },
+        ))
+        assert(next == 5 && seeds == [9u64, 1u64])
+        assert(list.len(folded) == 2 && folded[0].key == 9 && folded[0].value == 378)
+        assert(folded[1].key == 1 && folded[1].value == 56)
+    }
+}
+
+@test
+fn overflow_refuses_the_first_bad_row() {
+    let rows: List[
+        Sale,
+    ] = [
+        Sale(region: "a", product: 9, units: 18446744073709551615),
+        Sale(region: "b", product: 1, units: 1),
+        Sale(region: "c", product: 9, units: 1),
+        Sale(region: "d", product: 9, units: 2),
+    ]
+    let Error(i) = projection.fold_ordered(rows, 0, product, zero, add) else {
+        fail("overflow")
+    }
+    assert(i == 2)
+}

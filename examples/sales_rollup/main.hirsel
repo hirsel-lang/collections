@@ -1,0 +1,67 @@
+type Sale {
+    region: u64,
+    quarter: u64,
+    product: u64,
+    units: u64
+}
+
+fn by_product(s: Sale) -> (u64, u64) {
+    (s.quarter, s.product)
+}
+
+fn report_key(s: Sale, emit: scoped fn((u64, u64, u64))) {
+    emit((s.quarter, s.product, s.region))
+}
+
+fn add_units(mut total: u64, i: u64, s: Sale) -> Result[(), String] {
+    let Some(next) = int.checked_add(total, s.units) else {
+        return Error("unit total overflow at row \(i)")
+    }
+    total = next
+    Ok(())
+}
+
+pub fn main(out: Stdout) -> Result[(), String] waits {
+    let rows: List[
+        Sale,
+    ] = [
+        Sale(region: 0, quarter: 2, product: 9, units: 120),
+        Sale(region: 1, quarter: 1, product: 4, units: 50),
+        Sale(region: 2, quarter: 2, product: 9, units: 95),
+    ]
+    let regions = ["East", "North", "West"]
+    let mut report = string.new()
+    collections.projection.visit(
+        rows,
+        report_key,
+        scoped fn(_i: u64, k: (u64, u64, u64), s: Sale) {
+            string.push(mut report, "Q\(k.0) product \(k.1) \(regions[k.2]) \(s.units)\n")
+        },
+    )
+    let Error(d) = collections.projection.unique(rows, by_product) else {
+        return Error("expected two regions for the same product")
+    }
+    assert(d.first == 0 && d.second == 2 && d.key == (2, 9))
+    let groups = collections.projection.group_by(rows, 2, by_product)
+    let totals = collections.projection.fold_ordered(
+        rows,
+        2,
+        by_product,
+        fn(_key: (u64, u64)) -> u64 {
+            0
+        },
+        add_units,
+    )?
+    assert(list.len(totals) == 2 && totals[0].value == 215 && totals[1].value == 50)
+    for i in 0u64 .. list.len(totals) {
+        let k = totals[i].key
+        assert(k == groups[i].key)
+        string.push(mut report, "Q\(k.0) product \(k.1) total \(totals[i].value) from")
+        for pos in groups[i].value {
+            string.push(mut report, " \(regions[rows[pos].region])")
+        }
+        string.push(mut report, "\n")
+    }
+    stdout.write(out, report) ?=> |_| "cannot write report"
+    Ok(())
+}

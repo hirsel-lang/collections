@@ -1,0 +1,106 @@
+//! Project borrowed rows in source order. Only the collecting operations build an index.
+
+pub type Duplicate[K]: shareable + send {
+    key: K,
+    first: u64,
+    second: u64,
+}
+
+pub type Group[K, A]: shareable + send {
+    key: K,
+    value: A,
+}
+
+/// The projector lends its key to emit, so even a String field need not be cloned.
+/// Each emit immediately calls consume with the zero-based position, key and original row.
+pub fn visit[T, K](
+    rows: List[T],
+    project: scoped fn(T, scoped fn(K)),
+    consume: scoped fn(u64, K, T),
+) {
+    let mut i = 0u64
+    for row in rows {
+        project(
+            row,
+            scoped fn(key: K) {
+                consume(i, key, row)
+            },
+        )
+        i += 1
+    }
+}
+
+fn position(mut stored: u64) -> u64 {
+    stored
+}
+
+/// Index owned projected keys by source position. Stop at the first repetition.
+pub fn unique[T, K: key + shareable](
+    rows: List[T],
+    project: scoped fn(T) -> K,
+) -> Result[Map[K, u64], Duplicate[K]] {
+    let mut index: Map[K, u64] = map.new()
+    map.reserve(mut index, list.len(rows))
+    for i in 0u64 .. list.len(rows) {
+        let key = project(rows[i])
+        let first = map.update_or_insert(mut index, clone(key), i, position)
+        if first != i {
+            return Error(Duplicate(key: take key, first: first, second: i))
+        }
+    }
+    Ok(take index)
+}
+
+/// Seed each key once, then step its accumulator on every row, including the first.
+/// Steps follow source order. The first error stops the fold without returning partial groups.
+/// The hint reserves space for distinct keys. Zero lets both containers grow on demand.
+pub fn fold_ordered[T, K: key + shareable, A, E](
+    rows: List[T],
+    hint: u64,
+    project: scoped fn(T) -> K,
+    seed: scoped fn(K) -> A,
+    step: scoped fn(mut A, u64, T) -> Result[(), E],
+) -> Result[List[Group[K, A]], E] {
+    let capacity = order.min(hint, list.len(rows))
+    let mut index: Map[K, u64] = map.new()
+    map.reserve(mut index, capacity)
+    let mut groups: List[Group[K, A]] = list.with_capacity(capacity)
+    let mut last = 0u64
+    for i in 0u64 .. list.len(rows) {
+        let key = project(rows[i])
+        let next = list.len(groups)
+        let at = if next > 0 && groups[last].key == key {
+            last
+        } else {
+            map.update_or_insert(mut index, clone(key), next, position)
+        }
+        if at == next {
+            let value = seed(key)
+            list.push(mut groups, Group(key: take key, value: take value))
+        }
+        last = at
+        step(mut groups[at].value, i, rows[i])?
+    }
+    Ok(take groups)
+}
+
+/// Return source positions per key. Read rows through these positions on the same input.
+/// Both keys and positions within each group retain their encounter order.
+pub fn group_by[T, K: key + shareable](
+    rows: List[T],
+    hint: u64,
+    project: scoped fn(T) -> K,
+) -> List[Group[K, List[u64]]] {
+    result.unwrap(fold_ordered(
+        rows,
+        hint,
+        project,
+        fn(_key: K) -> List[u64] {
+            list.new()
+        },
+        fn(mut positions: List[u64], i: u64, _row: T) -> Result[(), ()] {
+            list.push(mut positions, i)
+            Ok(())
+        },
+    ))
+}
