@@ -27,7 +27,7 @@ jobs:
         hirsel.ai/collections@1/dlist_laws/churn_reuses_the_slots_it_empties
         hirsel.ai/collections@1/heap_laws/empty_and_singleton_replacement
         hirsel.ai/collections@1/heap_laws/owned_values_and_ties
-        hirsel.ai/collections@1/heap_laws/floyd_and_top_k_match_sort_at_every_boundary
+        hirsel.ai/collections@1/heap_laws/top_k_matches_sort_at_every_boundary
         hirsel.ai/collections@1/heap_laws/mixed_operations_match_sorted_list
         hirsel.ai/collections@1/intern_laws/clear_and_refill_across_growth_boundaries
         hirsel.ai/collections@1/intern_laws/empty_interner_invariants

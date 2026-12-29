@@ -7,7 +7,7 @@ pub fn is_empty[T: ordered](h: heap.Heap[T]) -> bool noalloc {
 
 // Children below start are already heaps. The exclusive end lets top_k
 // reuse the same storage for its heap and its sorted suffix.
-fn sift_down[T: ordered](mut items: List[T], start: u64, end: u64) {
+fn top_k_sift_down[T: ordered](mut items: List[T], start: u64, end: u64) {
     let mut at = start
     while at < end / 2 {
         let mut child = at * 2 + 1
@@ -26,24 +26,13 @@ fn sift_down[T: ordered](mut items: List[T], start: u64, end: u64) {
     }
 }
 
-fn heapify[T: ordered](mut items: List[T]) {
+fn top_k_heapify[T: ordered](mut items: List[T]) {
     let n = list.len(items)
     let mut i = n / 2
     while i > 0 {
         i -= 1
-        sift_down(mut items, i, n)
+        top_k_sift_down(mut items, i, n)
     }
-}
-
-/// Floyd's linear-time heap construction. Core's storage is opaque, so move
-/// items in breadth-first order. Each push already satisfies its parent.
-pub fn from_list[T: ordered](take items: List[T]) -> heap.Heap[T] {
-    heapify(mut items)
-    let mut h: heap.Heap[T] = heap.new()
-    for take item in take items {
-        heap.push(mut h, take item)
-    }
-    take h
 }
 
 /// Return the previous minimum. On an empty heap insert value and return None.
@@ -54,7 +43,7 @@ pub fn replace[T: ordered](mut h: heap.Heap[T], take value: T) -> Option[T] {
 }
 
 // The first place from start on whose value is above least, or the length.
-fn next_above[T: ordered](items: List[T], start: u64, least: T) -> u64 {
+fn top_k_next_above[T: ordered](items: List[T], start: u64, least: T) -> u64 {
     let mut i = start
     while i < list.len(items) && !(least < items[i]) {
         i += 1
@@ -69,12 +58,12 @@ pub fn top_k[T: ordered + shareable](items: List[T], k: u64) -> List[T] {
         return list.new()
     }
     let mut best: List[T] = clone(list.slice(items, 0, n))
-    heapify(mut best)
-    let mut i = next_above(items, n, best[0])
+    top_k_heapify(mut best)
+    let mut i = top_k_next_above(items, n, best[0])
     while i < list.len(items) {
         let _ = core.replace(mut best[0], clone(items[i]))
-        sift_down(mut best, 0, n)
-        i = next_above(items, i + 1, best[0])
+        top_k_sift_down(mut best, 0, n)
+        i = top_k_next_above(items, i + 1, best[0])
     }
     list.sort_ordered(mut best)
     list.reverse(mut best)

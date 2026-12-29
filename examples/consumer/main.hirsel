@@ -1,7 +1,10 @@
 pub fn main() -> Result[(), Exit] {
     let priorities: List[u64] = [9, 2, 5]
     assert(collections.heap.top_k(priorities, 2) == [9u64, 5u64])
-    let mut queue = collections.heap.from_list(take priorities)
+    let mut queue: heap.Heap[u64] = heap.new()
+    for priority in priorities {
+        heap.push(mut queue, priority)
+    }
     assert(collections.heap.replace(mut queue, 7u64) == Some(2u64))
     heap.push(mut queue, 3u64)
     assert(heap.pop(mut queue) == Some(3u64))

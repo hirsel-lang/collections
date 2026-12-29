@@ -15,7 +15,10 @@ fn empty_and_singleton_replacement() -> Result[(), String] {
 fn owned_values_and_ties() -> Result[(), String] {
     let names: List[String] = ["z", "aa", "a", "aa"]
     assert(heap.top_k(names, 3) == ["z", "aa", "aa"])
-    let mut h = heap.from_list(take names)
+    let mut h: heap.Heap[String] = heap.new()
+    for take name in take names {
+        heap.push(mut h, take name)
+    }
     assert(heap.replace(mut h, string.from("b")) == Some("a"))
     assert(heap.pop(mut h) == Some("aa"))
     assert(heap.pop(mut h) == Some("aa"))
@@ -25,18 +28,11 @@ fn owned_values_and_ties() -> Result[(), String] {
 }
 
 @test
-fn floyd_and_top_k_match_sort_at_every_boundary() -> Result[(), String] {
+fn top_k_matches_sort_at_every_boundary() -> Result[(), String] {
     let mut input: List[u64] = []
     for n in 0u64 .. 67 {
         let mut sorted: List[u64] = clone(input)
         list.sort_ordered(mut sorted)
-        let mut h = heap.from_list(clone(input))
-        assert(heap.len(h) == n)
-        for value in sorted {
-            assert(option.copied(heap.peek(h)) == Some(value))
-            assert(heap.pop(mut h) == Some(value))
-        }
-        assert(heap.pop(mut h) == None)
         std.list.reverse(mut sorted)
         let limits: List[u64] = [0, 1, 2, 7, n / 2, n, n + 1, 0xffffffffffffffff]
         for k in limits {

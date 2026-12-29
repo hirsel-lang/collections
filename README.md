@@ -43,7 +43,6 @@ to query it and `for_each` or `to_list` to enumerate in ascending order.
   `clear`, `keys_mru`, and `keys_lru`.
 - **`heap`** extends the toolchain's binary min-heap `heap.Heap[T]` for ordered
   values. Use core `heap.new`, `push`, `pop`, `peek` and `len` with the same queue.
-  `collections.heap.from_list(take items)` uses Floyd heapification in O(n).
   `replace` inserts and returns the previous minimum, or `None` if empty.
   `top_k(items, k)` returns up to k largest values in descending order, including
   duplicates, and stores at most k values. It accepts zero and oversized bounds.
