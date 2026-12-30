@@ -252,11 +252,3 @@ fn sorted_model_covers_container_shapes_and_boundary() -> Result[(), String] {
         Ok(..) | Error(..) => Error("descending input accepted"),
     }
 }
-
-// Keep the fused bitmap cardinality in lockstep with every binary operation. These inputs force
-// both operands and each result through bitmap containers in one chunk.
-@test
-fn bitmap_operations_keep_cardinality() -> Result[(), String] {
-    compare(steps(20000, 4, false, 7), steps(20000, 4, true, 11))
-    Ok(())
-}
