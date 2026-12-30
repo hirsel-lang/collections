@@ -124,6 +124,34 @@ bytes. Reads can cross a run boundary or revisit a partial record. File
 byte counts exclude filesystem metadata and device-level amplification.
 In-memory runs return zero for all scratch counters.
 
+## Sorting runs with shared prefixes
+
+The run index uses two reserved u64 arrays, together 16 bytes per slot.
+The first holds input offsets. The second is reusable scratch for groups
+that need full comparisons. The sorter recognizes already ordered input
+and skips rearrangement. Otherwise it takes the middle input key as a
+pivot and compares each key to up to 127 bytes of that pivot. This avoids
+storing the same constant prefix on every record.
+
+The high byte of an abbreviated key orders the position of the first
+difference. Keys below the pivot sort by increasing position. Keys above
+it sort by decreasing position. Keys matching the examined prefix sit
+between those ranges. The following bytes start at that first difference,
+padded with zeros. Keep as many high bits as fit beside the offset, then
+use Hirsel's allocation-free integer `list.sort_ordered`. The unique
+offset preserves insertion order inside ties.
+
+An abbreviation can lose information. The sorter compares the original
+keys on a tie unless every key has equal length and its entire remaining
+suffix fits. Across sorted runs each merge head caches the first sixteen
+bytes, checks the length of shorter keys, then compares any remaining
+bytes directly. These abbreviated keys exist only in the working index.
+The run format retains the original records.
+
+PostgreSQL's [sort support](https://github.com/postgres/postgres/blob/f8554dee417ffc4540c94cf357f7bf7d4b6e5d80/src/include/utils/sortsupport.h#L109-L148)
+is a reference for resolving inconclusive abbreviations with a full
+comparison. The pivot encoding here applies to unsigned byte keys.
+
 ## Laws and profiling
 
 ```sh
@@ -132,6 +160,8 @@ hirsel test . --grant Fs --frozen
 hirsel build bench --release --frozen -o /tmp/spill-bench
 /tmp/spill-bench pairs 1000000 1048576 8
 /tmp/spill-bench bytes 1000000 1048576 8
+/tmp/spill-bench composite 1000000 8388608 16
+/tmp/spill-bench paths 1000000 8388608 16
 /tmp/spill-bench sqlite 1000000 1048576 8
 hirsel prof run bench --release --frozen --out /tmp/bytes.hprof -- bytes 1000000 1048576 8
 hirsel prof summary /tmp/bytes.hprof --work-units 1000000:row
@@ -144,10 +174,13 @@ prints one JSON object per run. Elapsed time includes generation, sort,
 I/O and validation. Compare `1048576` and `268435456` workspace bytes at
 one million rows to exercise spilling and in-memory delivery. Confirm
 matching checksums and group counts before comparing elapsed times.
-`pairs` and `bytes` use the same permuted keys, with a variable-length
-suffix in `bytes`. A modular inverse predicts each input position in
-sorted order independently of the sorter. `sqlite` checks five cycling
-groups and all 100 payload bytes against their original input positions.
+`pairs`, `bytes`, `composite` and `paths` use the same permuted ordinals.
+A modular inverse predicts each input position in sorted order
+independently of the sorter. `bytes` adds a variable-length suffix.
+`composite` encodes two tagged big-endian integers and a 26-byte payload,
+with half the ordinals in one group. `paths` places all identifiers after
+the same long path prefix. `sqlite` checks five cycling groups and all
+100 payload bytes against their original input positions.
 
 The [laws](laws/sort.hirsel) also compare every emitted row with
 `list.sort_stable`, cover empty and binary keys, exact scratch limits,

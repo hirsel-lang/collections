@@ -38,7 +38,7 @@ fn push_side(mut j: Joiner, key: Bytes, value: Bytes, side: u8) -> Result[(), Fa
         j.sorter.poisoned = true
         return Error(RecordLimit(limit))
     }
-    begin(mut j.sorter, key_prefix(key), list.len(key), list.len(value) + 1)?
+    begin(mut j.sorter, list.len(key), list.len(value) + 1)?
     list.append(mut j.sorter.data, key)
     list.push(mut j.sorter.data, side)
     list.append(mut j.sorter.data, value)

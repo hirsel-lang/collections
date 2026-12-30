@@ -6,10 +6,20 @@ type Head {
     next: u64,
     end: u64,
     prefix: u64,
+    second: u64,
 }
 
 fn head(window: u64, base: u64) -> Result[Head, Fault] {
-    Ok(Head(data: buffer(window)?, base: base, at: 0, payload: 0, next: 0, end: 0, prefix: 0))
+    Ok(Head(
+        data: buffer(window)?,
+        base: base,
+        at: 0,
+        payload: 0,
+        next: 0,
+        end: 0,
+        prefix: 0,
+        second: 0,
+    ))
 }
 
 type Merge {
@@ -56,7 +66,23 @@ fn load_head(mut h: Head, mut f: HostFile, mut bytes_read: u64) -> Result[(), Fa
     require(mut h, mut f, width, mut bytes_read)?
     h.payload = h.at + 8 + key_n
     h.next = h.at + width
-    h.prefix = key_prefix(head_key(h))
+    if key_n >= 16 {
+        h.prefix = list.word_be(h.data, h.at + 8)
+        h.second = list.word_be(h.data, h.at + 16)
+    } else if key_n == 8 {
+        h.prefix = list.word_be(h.data, h.at + 8)
+        h.second = 0
+    } else if key_n == 0 {
+        h.prefix = 0
+        h.second = 0
+    } else {
+        h.prefix = key_prefix(head_key(h))
+        h.second = if key_n > 8 {
+            key_prefix(list.slice(h.data, h.at + 16, h.payload))
+        } else {
+            0
+        }
+    }
     Ok(())
 }
 
@@ -76,11 +102,27 @@ fn winner(heads: List[Head], a: u64, b: u64) -> u64 {
             b
         }
     }
-    let x = head_key(left)
-    let y = head_key(right)
-    if list.len(x) <= 8 && list.len(x) == list.len(y) {
-        return order.min(a, b)
+    if left.second != right.second {
+        return if left.second < right.second {
+            a
+        } else {
+            b
+        }
     }
+    let nx = left.payload - left.at
+    let ny = right.payload - right.at
+    if nx <= 24 || ny <= 24 {
+        if nx == ny {
+            return order.min(a, b)
+        }
+        return if nx < ny {
+            a
+        } else {
+            b
+        }
+    }
+    let x = list.slice(left.data, left.at + 24, left.payload)
+    let y = list.slice(right.data, right.at + 24, right.payload)
     match list.compare_bytes(x, y) {
         Less => a,
         Greater => b,

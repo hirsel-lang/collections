@@ -82,6 +82,30 @@ fn stable_bytes_across_fan_in_and_empty_prefixes(d: Dir) -> Result[(), String] w
         let s = same_as_stable(d, tiny(fan), input)?
         assert(s.runs > fan && s.passes > 1)
     }
+    let mut long: List[Bytes] = []
+    let lengths: List[u64] = [0, 1, 7, 8, 9, 15, 16, 17, 63, 126, 127, 128, 129, 255, 256]
+    let tails: List[Bytes] = [b"", [0], [0, 0], [0, 1], [127], [128], [255], [255, 0]]
+    for i in 0u64 .. 1553 {
+        let n = lengths[(i * 13 + i / 11) % list.len(lengths)]
+        let mut key = list.filled(n, 128u8)
+        list.append(mut key, tails[i % list.len(tails)])
+        list.push(mut long, take key)
+    }
+    let disk = same_as_stable(d, tiny(3), long)?
+    let memory = same_as_stable(
+        d,
+        Config(memory_bytes: 1048576, scratch_bytes: 0, fan_in: 3),
+        long,
+    )?
+    assert(disk.passes > 1 && memory.passes == 0 && disk.groups == memory.groups)
+    let mut fixed: List[Bytes] = []
+    for i in 0u64 .. 529 {
+        let mut key = list.filled(19, 255u8)
+        list.set_word_be(mut key, 15, int.truncate::[u64, u32]((i * 395) % 271))
+        list.push(mut fixed, take key)
+    }
+    let ordered = same_as_stable(d, tiny(2), fixed)?
+    assert(ordered.groups == 271 && ordered.passes > 1)
     Ok(())
 }
 
@@ -89,12 +113,37 @@ fn stable_bytes_across_fan_in_and_empty_prefixes(d: Dir) -> Result[(), String] w
 fn prefix_order_property() -> Result[(), ()] {
     std.prop.check(
         std.prop.config(),
-        std.prop.pair(std.prop.bytes_of(0, 80), std.prop.bytes_of(0, 80)),
-        fn(keys: (Bytes, Bytes)) -> Result[(), String] {
-            let a = key_prefix(keys.0)
-            let b = key_prefix(keys.1)
-            if a != b && order.compare(a, b) != list.compare_bytes(keys.0, keys.1) {
+        std.prop.triple(
+            std.prop.bytes_of(0, 180),
+            std.prop.bytes_of(0, 80),
+            std.prop.bytes_of(0, 80),
+        ),
+        fn(keys: (Bytes, Bytes, Bytes)) -> Result[(), String] {
+            let a = key_prefix(keys.1)
+            let b = key_prefix(keys.2)
+            if a != b && order.compare(a, b) != list.compare_bytes(keys.1, keys.2) {
                 return Error("prefix order contradicts the full key")
+            }
+            let mut rows: List[Bytes] = []
+            let mut offsets: List[u64] = []
+            let mut data: Bytes = []
+            for part in [clone(keys.1), clone(keys.2), b"", clone(keys.2), clone(keys.1)] {
+                let mut key = clone(keys.0)
+                list.append(mut key, part)
+                list.push(mut offsets, list.len(data))
+                list.put_word_le(mut data, int.truncate::[u64, u32](list.len(key)))
+                list.put_word_le(mut data, 0u32)
+                list.append(mut data, key)
+                list.push(mut rows, take key)
+            }
+            let mut scratch: List[u64] = list.with_capacity(5)
+            sort_run(data, mut offsets, mut scratch)
+            list.sort_stable(mut rows, list.compare_bytes)
+            for i in 0u64 .. list.len(rows) {
+                if row_key(data, offsets[i]) != rows[i]
+                    || (i > 0 && rows[i] == rows[i - 1] && offsets[i] <= offsets[i - 1]) {
+                    return Error("abbreviated order differs from stable order")
+                }
             }
             Ok(())
         },
