@@ -1292,42 +1292,59 @@ fn add_flips(mut out: Roaring, key: u16, take flips: Runs, used: u64) {
 
 fn two_bitmaps(mut out: Roaring, key: u16, a: List[u64], b: List[u64], mode: Op) {
     let mut words: List[u64] = clone(a)
-    // One loop for each operation: a choice inside would be made for every block.
+    let mut total = 0u64
+    // One loop for each operation: a choice inside would be made for every block. Count each
+    // result lane while it is still in registers, avoiding a second pass over the 8 KiB bitmap.
     match mode {
         Union => for i in 0u64 .. 128 {
             let x: Simd[u64, 4] = list.lanes(a, i * 8)
             let y: Simd[u64, 4] = list.lanes(b, i * 8)
-            list.set_lanes(mut words, i * 8, x | y)
+            let z = x | y
+            list.set_lanes(mut words, i * 8, z)
+            total += count_lanes(z)
             let x: Simd[u64, 4] = list.lanes(a, i * 8 + 4)
             let y: Simd[u64, 4] = list.lanes(b, i * 8 + 4)
-            list.set_lanes(mut words, i * 8 + 4, x | y)
+            let z = x | y
+            list.set_lanes(mut words, i * 8 + 4, z)
+            total += count_lanes(z)
         },
         Intersection => for i in 0u64 .. 128 {
             let x: Simd[u64, 4] = list.lanes(a, i * 8)
             let y: Simd[u64, 4] = list.lanes(b, i * 8)
-            list.set_lanes(mut words, i * 8, x & y)
+            let z = x & y
+            list.set_lanes(mut words, i * 8, z)
+            total += count_lanes(z)
             let x: Simd[u64, 4] = list.lanes(a, i * 8 + 4)
             let y: Simd[u64, 4] = list.lanes(b, i * 8 + 4)
-            list.set_lanes(mut words, i * 8 + 4, x & y)
+            let z = x & y
+            list.set_lanes(mut words, i * 8 + 4, z)
+            total += count_lanes(z)
         },
         Difference => for i in 0u64 .. 128 {
             let x: Simd[u64, 4] = list.lanes(a, i * 8)
             let y: Simd[u64, 4] = list.lanes(b, i * 8)
-            list.set_lanes(mut words, i * 8, x & ~y)
+            let z = x & ~y
+            list.set_lanes(mut words, i * 8, z)
+            total += count_lanes(z)
             let x: Simd[u64, 4] = list.lanes(a, i * 8 + 4)
             let y: Simd[u64, 4] = list.lanes(b, i * 8 + 4)
-            list.set_lanes(mut words, i * 8 + 4, x & ~y)
+            let z = x & ~y
+            list.set_lanes(mut words, i * 8 + 4, z)
+            total += count_lanes(z)
         },
         Xor => for i in 0u64 .. 128 {
             let x: Simd[u64, 4] = list.lanes(a, i * 8)
             let y: Simd[u64, 4] = list.lanes(b, i * 8)
-            list.set_lanes(mut words, i * 8, x ^ y)
+            let z = x ^ y
+            list.set_lanes(mut words, i * 8, z)
+            total += count_lanes(z)
             let x: Simd[u64, 4] = list.lanes(a, i * 8 + 4)
             let y: Simd[u64, 4] = list.lanes(b, i * 8 + 4)
-            list.set_lanes(mut words, i * 8 + 4, x ^ y)
+            let z = x ^ y
+            list.set_lanes(mut words, i * 8 + 4, z)
+            total += count_lanes(z)
         },
     }
-    let total = count_bits(words)
     add_bits(mut out, key, take words, total)
 }
 
@@ -1586,6 +1603,19 @@ fn count_bits(words: List[u64]) -> u64 noalloc {
         let held = simd.wrapping_add(simd.wrapping_add(in_a, in_b), simd.wrapping_add(in_c, in_d))
         sums = simd.wrapping_add(sums, simd.sad_u8(held, simd.splat(0)))
     }
+    let two = simd.wrapping_add(simd.low(sums), simd.high(sums))
+    int.wrapping_add(simd.extract(two, 0), simd.extract(two, 1))
+}
+
+fn count_lanes(words: Simd[u64, 4]) -> u64 noalloc {
+    let ones: Simd[u8, 16] = simd.from([0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4])
+    let low: Simd[u8, 32] = simd.splat(15)
+    let raw = simd.cast(words)
+    let held = simd.wrapping_add(
+        simd.swizzle(ones, raw & low),
+        simd.swizzle(ones, simd.cast(words >> 4) & low),
+    )
+    let sums = simd.sad_u8(held, simd.splat(0))
     let two = simd.wrapping_add(simd.low(sums), simd.high(sums))
     int.wrapping_add(simd.extract(two, 0), simd.extract(two, 1))
 }
