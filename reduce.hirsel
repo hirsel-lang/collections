@@ -30,7 +30,8 @@ pub type Partial[A: cross, E: cross]: cross = Ready(A) | Stopped(E)
 /// Distribute these contiguously with task.part_range over min(blocks, max_partials).
 /// Fold each such range once, then merge into initial from left to right. Empty input
 /// returns initial. Use a deterministic fold and merge. No associativity is assumed.
-/// The caller runs the first ranges and joins helpers in range order. On error
+/// The caller reserves helper handles before the first callback. Insufficient
+/// capacity returns Refused. It runs the first ranges and joins helpers in range order. On error
 /// outstanding helpers are cancelled and joined. Long folds should check cancellation.
 /// Supply start and join from the caller so only users of parallel execution
 /// need task authority. start must evaluate the same fold as the caller.
@@ -53,7 +54,8 @@ pub fn partition[A: cross, E: cross](
     let parts = order.min(blocks, plan.max_partials)
     let layout = Layout(rows, block_rows: plan.block_rows, blocks, parts)
     let width = order.min(plan.workers, parts)
-    let mut jobs: List[Task[Partial[A, E]]] = list.with_capacity(width - 1)
+    let mut jobs: List[Task[Partial[A, E]]] = list.new()
+    list.try_reserve(mut jobs, width - 1) ?=> |cap| Refused(cap)
     let mut acc = take initial
     let mut first = 0u64
     while first < parts {

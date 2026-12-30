@@ -1,6 +1,11 @@
 type Piece = reduce.Partial[Bytes, u64]
 
 fn slice(take xs: Shared[Bytes], lo: u64, hi: u64, mode: u64) -> Piece {
+    if mode == 4 && lo == 3 {
+        loop {
+            task.check_cancel()
+        }
+    }
     if mode == 1 {
         if lo == 1 {
             return Stopped(lo)
@@ -24,13 +29,9 @@ fn collect(
     n: u64,
     p: reduce.Plan,
     mode: u64,
+    mut starts: u64,
     mut merges: u64,
 ) -> Result[Bytes, reduce.Fault[u64]] waits {
-    let budget = if mode == 3 {
-        268435456u64
-    } else {
-        65536u64
-    }
     reduce.partition(
         n,
         p,
@@ -39,6 +40,12 @@ fn collect(
             slice(shared.share(xs), lo, hi, mode)
         },
         scoped fn(lo: u64, hi: u64) -> Result[Task[Piece], Capacity] {
+            starts += 1
+            let budget = if mode == 3 || (mode == 4 && lo == 2) {
+                268435456u64
+            } else {
+                65536u64
+            }
             match task.try_spawn_unit_on(
                 t,
                 c,
@@ -68,6 +75,7 @@ fn ordered_ranges_and_cleanup(tasks: Tasks, pool: Cores) -> Result[(), String] w
     let source = shared.new(b"abcdghijjklmnop")
     let available = cores.available(pool)
     assert(available >= 3)
+    let mut starts = 0u64
     for n in 0u64 .. list.len(source) + 1 {
         for width in [1u64, 2u64, 3u64, 4u64, 17u64] {
             let plan = reduce.Plan(
@@ -76,7 +84,9 @@ fn ordered_ranges_and_cleanup(tasks: Tasks, pool: Cores) -> Result[(), String] w
                 workers: order.min(width, 1u64 + int.widen(available)),
             )
             let mut merges = 0u64
-            let Ok(take result) = collect(tasks, pool, source, n, plan, 0, mut merges) else {
+            let Ok(
+                take result,
+            ) = collect(tasks, pool, source, n, plan, 0, mut starts, mut merges) else {
                 return Error("unexpected refusal")
             }
             assert(merges == order.min(5u64, (n + 1) / 2))
@@ -87,21 +97,51 @@ fn ordered_ranges_and_cleanup(tasks: Tasks, pool: Cores) -> Result[(), String] w
     }
     let mut p = reduce.Plan(block_rows: 1, max_partials: 4, workers: 4)
     let mut merges = 0u64
-    let Error(Rejected(1)) = collect(tasks, pool, source, 4, p, 1, mut merges) else {
+    let Error(Rejected(1)) = collect(tasks, pool, source, 4, p, 1, mut starts, mut merges) else {
         return Error("expected first rejected range")
     }
     assert(merges == 1 && cores.available(pool) == available)
-    let Error(Worker(Failed(_))) = collect(tasks, pool, source, 4, p, 2, mut merges) else {
+    let Error(
+        Worker(Failed(_)),
+    ) = collect(tasks, pool, source, 4, p, 2, mut starts, mut merges) else {
         return Error("missing worker failure")
     }
     assert(cores.available(pool) == available)
-    let Error(Refused(_)) = collect(tasks, pool, source, 4, p, 3, mut merges) else {
+    let Error(Refused(_)) = collect(tasks, pool, source, 4, p, 3, mut starts, mut merges) else {
         return Error("expected byte refusal")
     }
     assert(cores.available(pool) == available)
     p.workers = 0
-    let Error(InvalidPlan) = collect(tasks, pool, source, 4, p, 0, mut merges) else {
+    let Error(InvalidPlan) = collect(tasks, pool, source, 4, p, 0, mut starts, mut merges) else {
         return Error("expected invalid plan")
     }
+    Ok(())
+}
+
+@test
+fn handle_refusal_precedes_start_and_later_refusal_reclaims_helpers(
+    tasks: Tasks,
+    pool: Cores,
+) -> Result[(), String] waits {
+    let before = cores.available(pool)
+    let source = shared.new(list.filled(4096, 0u8))
+    let mut starts = 0u64
+    let mut merges = 0u64
+    let wide = reduce.Plan(block_rows: 1, max_partials: 4096, workers: 4096)
+    let refused = bound bytes 1024u64 {
+        collect(tasks, pool, source, 4096, wide, 0, mut starts, mut merges)
+    }
+    let Ok(Error(Refused(_))) = refused else {
+        return Error("handle reservation must return a typed refusal")
+    }
+    assert(starts == 0 && merges == 0 && cores.available(pool) == before)
+
+    // Ranges start in reverse order. Range 3 checks cancellation indefinitely.
+    // Range 2 then requests more than the remaining budget.
+    let four = reduce.Plan(block_rows: 1, max_partials: 4, workers: 4)
+    let Error(Refused(_)) = collect(tasks, pool, source, 4, four, 4, mut starts, mut merges) else {
+        return Error("second start should refuse")
+    }
+    assert(starts == 2 && merges == 0 && cores.available(pool) == before)
     Ok(())
 }
