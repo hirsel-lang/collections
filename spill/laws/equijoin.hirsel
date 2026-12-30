@@ -1,0 +1,239 @@
+fn append_fields(mut out: Bytes, key: Bytes, left: Bytes, right: Bytes) -> Result[(), String] {
+    list.append(mut out, left)
+    list.append(mut out, key)
+    list.append(mut out, right)
+    Ok(())
+}
+
+@test
+fn sqlite_join1_composite_key(d: Dir) -> Result[(), String] waits {
+    let mut j = result.unwrap(open_join(host.read_only(d), tiny(3), 2))
+    for n in [3u8, 2u8, 1u8] {
+        push_left(mut j, [n + 1, n + 2], [n]) ?=> |_| "left"
+        push_right(mut j, [n, n + 1], [n + 2]) ?=> |_| "right"
+    }
+    let mut output: Bytes = []
+    let stats = result.unwrap(drain_join(take j, mut output, append_fields))
+    assert(output == [1, 2, 3, 4, 2, 3, 4, 5])
+    assert(stats.left_rows == 3 && stats.right_rows == 3 && stats.matched_groups == 2)
+    assert(stats.matches == 2 && stats.sort.runs == 0 && stats.peak_scratch_bytes == 0)
+    Ok(())
+}
+
+type ExpectedJoin {
+    rows: List[(Bytes, Bytes, Bytes)],
+    pos: u64,
+}
+
+fn expect_pair(mut expected: ExpectedJoin, key: Bytes, a: Bytes, b: Bytes) -> Result[(), String] {
+    let i = expected.pos
+    if i >= list.len(expected.rows) {
+        return Error("unexpected match")
+    }
+    let item = expected.rows[i]
+    if item.0 != key || item.1 != a || item.2 != b {
+        return Error("match differs at \(i)")
+    }
+    expected.pos += 1
+    Ok(())
+}
+
+fn compare_join(d: Dir, conf: Config, m: u64, n: u64) -> Result[(), String] waits {
+    let mut left: List[(Bytes, Bytes)] = []
+    let mut right: List[(Bytes, Bytes)] = []
+    let keys: List[
+        Bytes,
+    ] = [b"", [0], [0, 0], [255], b"a", b"abcdefghij", b"abcdefgh", b"abcdefghi", [97, 0], [128]]
+    let mut j = result.unwrap(open_join(d, conf, m * n))
+    for i in 0u64 .. order.max(m, n) {
+        if i < n {
+            let k = keys[(i * 3 + i / 7) % (list.len(keys) - 1)]
+            let v = list.filled(i % 23, int.truncate::[u64, u8](i))
+            push_right(mut j, k, v) ?=> |_| "right"
+            list.push(mut right, (clone(k), take v))
+        }
+        if i < m {
+            let idx = i * 7 % list.len(keys)
+            let k = keys[
+                if idx == 2 {
+                    3u64
+                } else {
+                    idx
+                }
+            ]
+            let v = list.filled(i % 11, int.truncate::[u64, u8](i))
+            push_left(mut j, k, v) ?=> |_| "left"
+            list.push(mut left, (clone(k), take v))
+        }
+    }
+    let mut expected = ExpectedJoin(rows: [], pos: 0)
+    list.sort_stable(
+        mut left,
+        fn(a: (Bytes, Bytes), b: (Bytes, Bytes)) -> Order {
+            list.compare_bytes(a.0, b.0)
+        },
+    )
+    for a in left {
+        for b in right {
+            if a.0 == b.0 {
+                list.push(mut expected.rows, (clone(a.0), clone(a.1), clone(b.1)))
+            }
+        }
+    }
+    let stats = drain_join(take j, mut expected, expect_pair)
+        ?=> |e| match take e {
+            Visit(take s) => take s,
+            Sort(_) => "drain",
+        }
+    assert(expected.pos == list.len(expected.rows) && stats.matches == expected.pos)
+    assert(stats.left_rows == m && stats.right_rows == n && stats.sort.rows == m + n)
+    assert(stats.peak_scratch_bytes <= conf.scratch_bytes)
+    Ok(())
+}
+
+@test
+fn interleaved_inner_join_matches_nested_loop(d: Dir) -> Result[(), String] waits {
+    compare_join(d, tiny(3), 0, 0)?
+    compare_join(d, tiny(3), 0, 150)?
+    compare_join(d, tiny(3), 155, 0)?
+    compare_join(d, tiny(3), 8, 9)?
+    for fan in [2u64, 3u64, 5u64, 9u64] {
+        compare_join(d, tiny(fan), 153, 212)?
+    }
+    Ok(())
+}
+
+type Pairs {
+    seen: u64,
+    width: u64,
+    stop: u64,
+}
+
+fn hot_expected(mut state: Pairs, key: Bytes, a: Bytes, b: Bytes) -> Result[(), u64] waits {
+    if state.seen == state.stop {
+        return Error(state.seen)
+    }
+    assert(list.is_empty(key) && list.len(a) == 8 && list.len(b) == 8)
+    assert(list.word_le::[u64](a, 0) == state.seen / state.width)
+    assert(list.word_le::[u64](b, 0) == state.seen % state.width)
+    state.seen += 1
+    Ok(())
+}
+
+fn hot_join(d: Dir, conf: Config, m: u64, n: u64, cap: u64) -> Result[Joiner, Fault] waits {
+    let mut j = open_join(d, conf, cap)?
+    let mut row: Bytes = list.filled(8, 0u8)
+    for i in 0u64 .. order.max(m, n) {
+        list.set_word_le(mut row, 0, i)
+        if i < m {
+            push_left(mut j, b"", row)?
+        }
+        if i < n {
+            push_right(mut j, b"", row)?
+        }
+    }
+    Ok(take j)
+}
+
+@test
+fn hot_join_rewinds_both_spilled_sides_in_a_small_bound(d: Dir) waits {
+    let proof = bound bytes 8192 {
+        let j = result.unwrap(hot_join(d, tiny(3), 193, 389, 75077))
+        let mut state = Pairs(seen: 0, width: 389, stop: 75078)
+        let s = result.unwrap(drain_join(take j, mut state, hot_expected))
+        assert(s.matches == 75077 && state.seen == s.matches)
+        assert(s.spilled_groups == 1 && s.matched_groups == 1 && s.sort.passes > 1)
+        assert(s.replay_bytes_written == (193 + 389) * 16)
+        assert(s.replay_bytes_read >= (193 + 193 * 389) * 16)
+    }
+    result.unwrap(proof)
+}
+
+fn count_match(mut seen: u64, _key: Bytes, _a: Bytes, _b: Bytes) -> Result[(), ()] {
+    seen += 1
+    Ok(())
+}
+
+@test
+fn output_limit_refuses_a_whole_key_before_any_of_its_matches(d: Dir) -> Result[(), String] waits {
+    let max = 0xffffffffffffffffu64
+    let mut counter = max
+    let Error(CountOverflow) = account(mut counter, 1) else {
+        return Error("accepted overflowing I/O total")
+    }
+    assert(counter == max)
+    assert(result.unwrap(after_group(max - 2, 2, 1, max)) == max)
+    assert(result.unwrap(after_group(max, max, 0, max)) == max)
+    let Error(MatchLimit(_)) = after_group(max - 1, 2, 1, max) else {
+        return Error("sum overflow")
+    }
+    let Error(MatchLimit(_)) = after_group(0, 0x100000000, 0x100000000, max) else {
+        return Error("product overflow")
+    }
+    for cap in [0u64, 1u64, 6u64, 7u64] {
+        let mut j = result.unwrap(open_join(d, tiny(3), cap))
+        for key in [b"z", b"a", b"z"] {
+            push_left(mut j, key, b"") ?=> |_| "left"
+            push_right(mut j, key, b"") ?=> |_| "right"
+        }
+        push_right(mut j, b"z", b"") ?=> |_| "last right"
+        let mut seen = 0u64
+        let outcome = drain_join(take j, mut seen, count_match)
+        if let Error(Sort(MatchLimit(n))) = outcome {
+            assert(n == cap && cap < 7 && seen == order.min(1u64, cap))
+        } else {
+            let stats = result.unwrap(take outcome)
+            assert(cap == 7 && stats.matches == 7 && seen == 7)
+        }
+    }
+    Ok(())
+}
+
+fn check_join_scratch(d: Dir) -> Result[(), String] waits {
+    let mut c = tiny(3)
+    let mut st = Pairs(seen: 0, width: 28, stop: 9999)
+    let a = result.unwrap(hot_join(d, c, 28, 28, 784))
+    let baseline = result.unwrap(drain_join(take a, mut st, hot_expected))
+    assert(baseline.peak_scratch_bytes > baseline.sort.peak_scratch_bytes)
+    assert(baseline.replay_bytes_written == 896)
+    c.scratch_bytes = baseline.peak_scratch_bytes
+    st.seen = 0
+    let b = result.unwrap(hot_join(d, c, 28, 28, 784))
+    let stats = result.unwrap(drain_join(take b, mut st, hot_expected))
+    assert(st.seen == 784 && stats.peak_scratch_bytes == c.scratch_bytes)
+    st.seen = 0
+    c.scratch_bytes -= 1
+    let short = result.unwrap(hot_join(d, c, 28, 28, 784))
+    let Error(Sort(ScratchLimit)) = drain_join(take short, mut st, hot_expected) else {
+        return Error("overran replay scratch")
+    }
+    assert(st.seen == 0)
+    let denied = result.unwrap(hot_join(host.read_only(d), tiny(3), 1, 24, 24))
+    let Error(Sort(Io(Denied))) = drain_join(take denied, mut st, hot_expected) else {
+        return Error("replay did not report directory denial")
+    }
+    assert(st.seen == 0)
+    st.stop = 45
+    let stopped = result.unwrap(hot_join(d, tiny(3), 28, 28, 784))
+    let Error(Visit(45)) = drain_join(take stopped, mut st, hot_expected) else {
+        return Error("lost early stop")
+    }
+    assert(st.seen == 45)
+    let mut bad = result.unwrap(open_join(d, c, 1))
+    let width = result.unwrap(max_join_record_bytes(c))
+    let key = list.filled(width, 0u8)
+    push_left(mut bad, key, b"") ?=> |_| "exact record refused"
+    let Error(RecordLimit(n)) = push_right(mut bad, key, b".") else {
+        return Error("accepted oversize payload")
+    }
+    assert(n == width)
+    let Error(Sort(Poisoned)) = drain_join(take bad, mut st, hot_expected) else {
+        return Error("drained failed join")
+    }
+    clean(d)
+}
+
+@test
+fn scratch_covers_sort_and_both_replays_and_cleans_up_on_error(d: Dir) -> Result[(), String] waits {
+    isolated(d, check_join_scratch)
+}

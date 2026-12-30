@@ -30,6 +30,11 @@ fn buffer(n: u64) -> Result[Bytes, Fault] {
 
 fn new_tape(scratch: Dir, window: u64) -> Result[Tape, Fault] waits {
     let pending = buffer(window)?
+    let (input, output) = scratch_pair(scratch)?
+    Ok(Tape(input: take input, output: take output, size: 0, runs: 0, pending: take pending))
+}
+
+fn scratch_pair(scratch: Dir) -> Result[(HostFile, HostFile), Fault] waits {
     let prefix = ".spill-"
     let mut path = string.with_capacity(string.byte_len(prefix) + host.TEMP_NAME_SPARE_BYTES)
     string.push(mut path, prefix)
@@ -42,7 +47,7 @@ fn new_tape(scratch: Dir, window: u64) -> Result[Tape, Fault] waits {
     }
     clean.armed = false
     let input = read ?=> |e| Io(e)
-    Ok(Tape(input: take input, output: take output, size: 0, runs: 0, pending: take pending))
+    Ok((take input, take output))
 }
 
 fn send(mut t: Tape) -> Result[(), Fault] waits {
@@ -81,7 +86,15 @@ fn seal(take t: Tape, previous: u64, mut stats: Stats) -> Result[Source, Fault] 
     send(mut tape)?
     let Tape(input: take f, output: take out, size: n, runs: k, pending: _) = take tape
     host.close(take out) ?=> |e| Io(e)
-    stats.bytes_written += n
+    account(mut stats.bytes_written, n)?
     stats.peak_scratch_bytes = order.max(stats.peak_scratch_bytes, n + previous)
     Ok(Source(file: take f, size: n, runs: k))
+}
+
+fn account(mut count: u64, delta: u64) -> Result[(), Fault] noalloc {
+    let Some(next) = int.checked_add(count, delta) else {
+        return Error(CountOverflow)
+    }
+    count = next
+    Ok(())
 }

@@ -30,6 +30,8 @@ pub type Fault =
     | Corrupt
     | WrongWidth
     | Poisoned
+    | MatchLimit(u64)
+    | CountOverflow
 
 pub type DrainError[E] = Sort(Fault) | Visit(E)
 
@@ -39,16 +41,17 @@ type Layout: plain {
     slots: u64,
 }
 
-fn layout(c: Config) -> Result[Layout, Fault] {
+fn layout(c: Config, extra_windows: u64, extra_metadata: u64) -> Result[Layout, Fault] {
     if c.fan_in < 2 || c.fan_in > 65536 || c.memory_bytes > 0x7fffffffffffffff {
         return Error(InvalidConfig)
     }
-    let metadata = 4096 + c.fan_in * 160
+    let metadata = 4096 + c.fan_in * 160 + extra_metadata
     if c.memory_bytes <= metadata {
         return Error(InvalidConfig)
     }
-    let available = c.memory_bytes - metadata
-    let window = order.min(available / (c.fan_in + 2), 0xffffffffu64)
+    let usable = c.memory_bytes - metadata
+    let window = order.min(usable / (c.fan_in + 2 + extra_windows), 0xffffffffu64)
+    let available = usable - extra_windows * window
     if window < 64 {
         return Error(InvalidConfig)
     }
@@ -57,7 +60,7 @@ fn layout(c: Config) -> Result[Layout, Fault] {
 }
 
 pub fn max_record_bytes(c: Config) -> Result[u64, Fault] {
-    let l = layout(c)?
+    let l = layout(c, 0, 0)?
     Ok(l.window - 8)
 }
 
@@ -73,7 +76,10 @@ pub opaque type Sorter {
 }
 
 pub fn open(scratch: Dir, config: Config) -> Result[Sorter, Fault] {
-    let l = layout(config)?
+    open_layout(scratch, config, layout(config, 0, 0)?)
+}
+
+fn open_layout(scratch: Dir, config: Config, l: Layout) -> Result[Sorter, Fault] {
     let mut data: Bytes = list.new()
     let mut slots: List[(u64, u64)] = list.new()
     list.try_reserve(mut data, l.raw) ?=> |c| Allocation(c)
@@ -210,7 +216,7 @@ pub fn push_pair(mut s: Sorter, key: u64, value: u64) -> Result[(), Fault] waits
 fn finish[A, E](
     take input: Sorter,
     mut state: A,
-    visit: scoped fn(mut A, Bytes, Bytes, bool) -> Result[(), DrainError[E]] waits,
+    visit: scoped fn(mut A, Bytes, Bytes, bool, u64) -> Result[(), DrainError[E]] waits,
 ) -> Result[Stats, DrainError[E]] waits {
     let mut s = take input
     if s.poisoned {
@@ -227,7 +233,7 @@ fn finish[A, E](
             if first {
                 s.stats.groups += 1
             }
-            visit(mut state, key, row_value(s.data, at), first)?
+            visit(mut state, key, row_value(s.data, at), first, 0)?
             last = at
         }
         return Ok(s.stats)
@@ -259,7 +265,7 @@ fn finish[A, E](
             list.append(mut last, key)
             s.stats.groups += 1
         }
-        visit(mut state, key, list.slice(h.data, h.payload, h.next), first)?
+        visit(mut state, key, list.slice(h.data, h.payload, h.next), first, source.size)?
         seen += 1
         step(mut m, mut source.file, mut s.stats) ?=> |e| Sort(take e)
     }
@@ -284,6 +290,7 @@ pub fn drain[A, E](
             key: Bytes,
             value: Bytes,
             first: bool,
+            _live: u64,
         ) -> Result[(), DrainError[E]] waits {
             visit(mut acc, key, value, first) ?=> |e| Visit(take e)
             Ok(())
@@ -304,6 +311,7 @@ pub fn drain_u64[A, E](
             key: Bytes,
             value: Bytes,
             first: bool,
+            _live: u64,
         ) -> Result[(), DrainError[E]] waits {
             if list.len(value) != 8 {
                 return Error(Sort(WrongWidth))
@@ -327,6 +335,7 @@ pub fn drain_pairs[A, E](
             key: Bytes,
             value: Bytes,
             first: bool,
+            _live: u64,
         ) -> Result[(), DrainError[E]] waits {
             if list.len(key) != 8 || list.len(value) != 8 {
                 return Error(Sort(WrongWidth))

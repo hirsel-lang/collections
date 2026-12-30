@@ -24,7 +24,7 @@ jobs:
       tests: |-
         . --grant Tasks --grant Cores=3
         spill --grant Fs
-      floors: '{". --grant Tasks --grant Cores=3": 36, "spill --grant Fs": 6}'
+      floors: '{". --grant Tasks --grant Cores=3": 36, "spill --grant Fs": 11}'
       required: |-
         hirsel.ai/collections@1/roaring_laws/sorted_model_covers_container_shapes_and_boundary
         hirsel.ai/collections@1/dlist_laws/invalid_and_recycled_handles_are_harmless
@@ -64,7 +64,12 @@ jobs:
         hirsel.ai/collections@1/reduce_laws/ordered_ranges_and_cleanup
         hirsel.ai/spill@1/spill/budgets_and_failed_append
         hirsel.ai/spill@1/spill/clean_scratch_and_exact_prefix_on_early_exit
+        hirsel.ai/spill@1/spill/hot_join_rewinds_both_spilled_sides_in_a_small_bound
+        hirsel.ai/spill@1/spill/interleaved_inner_join_matches_nested_loop
+        hirsel.ai/spill@1/spill/output_limit_refuses_a_whole_key_before_any_of_its_matches
         hirsel.ai/spill@1/spill/prefix_order_property
+        hirsel.ai/spill@1/spill/scratch_covers_sort_and_both_replays_and_cleans_up_on_error
+        hirsel.ai/spill@1/spill/sqlite_join1_composite_key
         hirsel.ai/spill@1/spill/sqlite_sort2_five_groups
         hirsel.ai/spill@1/spill/sqlite_sort3_large_records
         hirsel.ai/spill@1/spill/stable_bytes_across_fan_in_and_empty_prefixes

@@ -4,8 +4,8 @@
 structures for Hirsel packages, depending only on toolchain `std@1`.
 
 For data larger than memory, [hirsel.ai/spill@1](spill/README.md) provides
-stable external sorting and streaming reduction. It is a separate package
-with explicit directory authority.
+stable external sorting, streaming reduction and bounded inner equijoins.
+It is a separate package with explicit directory authority.
 
 ## Compressed integer sets
 

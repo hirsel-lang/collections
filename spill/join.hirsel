@@ -1,0 +1,275 @@
+pub opaque type Joiner {
+    sorter: Sorter,
+    max_matches: u64,
+}
+
+pub type JoinStats: plain + cross {
+    sort: Stats,
+    left_rows: u64,
+    right_rows: u64,
+    matched_groups: u64,
+    matches: u64,
+    spilled_groups: u64,
+    replay_bytes_read: u64,
+    replay_bytes_written: u64,
+    peak_scratch_bytes: u64,
+}
+
+fn join_layout(c: Config) -> Result[Layout, Fault] {
+    layout(c, 3, 1024)
+}
+
+pub fn max_join_record_bytes(c: Config) -> Result[u64, Fault] {
+    let plan = join_layout(c)?
+    Ok(plan.window - 9)
+}
+
+pub fn open_join(scratch: Dir, config: Config, max_matches: u64) -> Result[Joiner, Fault] {
+    let sorter = open_layout(scratch, config, join_layout(config)?)?
+    Ok(Joiner(sorter: take sorter, max_matches: max_matches))
+}
+
+fn push_side(mut j: Joiner, key: Bytes, value: Bytes, side: u8) -> Result[(), Fault] waits {
+    let limit = j.sorter.layout.window - 9
+    if j.sorter.poisoned {
+        return Error(Poisoned)
+    }
+    if list.len(key) > limit || list.len(value) > limit - list.len(key) {
+        j.sorter.poisoned = true
+        return Error(RecordLimit(limit))
+    }
+    begin(mut j.sorter, key_prefix(key), list.len(key), list.len(value) + 1)?
+    list.append(mut j.sorter.data, key)
+    list.push(mut j.sorter.data, side)
+    list.append(mut j.sorter.data, value)
+    Ok(())
+}
+
+pub fn push_left(mut j: Joiner, key: Bytes, value: Bytes) -> Result[(), Fault] waits {
+    push_side(mut j, key, value, 0)
+}
+
+pub fn push_right(mut j: Joiner, key: Bytes, value: Bytes) -> Result[(), Fault] waits {
+    push_side(mut j, key, value, 1)
+}
+
+type Side {
+    h: Head,
+    count: u64,
+    input: Option[HostFile],
+    output: Option[HostFile],
+}
+
+fn side(window: u64) -> Result[Side, Fault] {
+    Ok(Side(h: head(window, 0)?, count: 0, input: None, output: None))
+}
+
+fn reset_side(mut s: Side) {
+    list.clear(mut s.h.data)
+    s.h.end = 0
+    s.h.at = 0
+    s.h.base = 0
+    s.count = 0
+    s.input = None
+    s.output = None
+}
+
+fn reserved(s: Side) -> u64 {
+    if option.is_some(s.input) {
+        s.h.end
+    } else {
+        0
+    }
+}
+
+fn spill_page(mut s: Side, mut stats: JoinStats) -> Result[(), Fault] waits {
+    if let Some(mut out) = s.output {
+        host.write(mut out, s.h.data) ?=> |e| Io(e.error)
+        account(mut stats.replay_bytes_written, list.len(s.h.data))?
+        list.clear(mut s.h.data)
+    }
+    Ok(())
+}
+
+fn append_side(
+    mut s: Side,
+    scratch: Dir,
+    used: u64,
+    ceiling: u64,
+    value: Bytes,
+    mut stats: JoinStats,
+) -> Result[(), Fault] waits {
+    let n = 8 + list.len(value)
+    let flush = n > list.capacity(s.h.data) - list.len(s.h.data)
+    if flush || option.is_some(s.input) {
+        if s.h.end > ceiling - used || n > ceiling - used - s.h.end {
+            return Error(ScratchLimit)
+        }
+        stats.peak_scratch_bytes = order.max(stats.peak_scratch_bytes, used + s.h.end + n)
+        if option.is_none(s.input) {
+            let (r, w) = scratch_pair(scratch)?
+            s.input = Some(take r)
+            s.output = Some(take w)
+        }
+        if flush {
+            spill_page(mut s, mut stats)?
+        }
+    }
+    list.put_word_le(mut s.h.data, 0u32)
+    list.put_word_le(mut s.h.data, int.truncate::[u64, u32](list.len(value)))
+    list.append(mut s.h.data, value)
+    s.h.end += n
+    s.count += 1
+    Ok(())
+}
+
+fn rewind(mut s: Side) {
+    s.h.base = 0
+    s.h.at = 0
+    if option.is_some(s.input) {
+        list.clear(mut s.h.data)
+    }
+}
+
+fn ready(mut s: Side, mut stats: JoinStats) -> Result[(), Fault] waits {
+    spill_page(mut s, mut stats)?
+    if let Some(take out) = replace(mut s.output, None) {
+        host.close(take out) ?=> |e| Io(e)
+    }
+    rewind(mut s)
+    Ok(())
+}
+
+fn advance_side(mut s: Side, mut stats: JoinStats) -> Result[(u64, u64), Fault] waits {
+    if let Some(mut f) = s.input {
+        load_head(mut s.h, mut f, mut stats.replay_bytes_read)?
+        if s.h.payload != s.h.at + 8 {
+            return Error(Corrupt)
+        }
+    } else {
+        s.h.next = s.h.at + row_width(s.h.data, s.h.at)
+    }
+    let from = s.h.at + 8
+    s.h.at = s.h.next
+    Ok((from, s.h.at))
+}
+
+type EqualGroup {
+    key: Bytes,
+    left: Side,
+    right: Side,
+    max_matches: u64,
+    stats: JoinStats,
+}
+
+fn after_group(count: u64, left: u64, right: u64, cap: u64) -> Result[u64, Fault] {
+    if count > cap || (left != 0 && right > (cap - count) / left) {
+        return Error(MatchLimit(cap))
+    }
+    Ok(count + left * right)
+}
+
+fn emit_group[A, E](
+    mut g: EqualGroup,
+    mut state: A,
+    visit: scoped fn(mut A, Bytes, Bytes, Bytes) -> Result[(), E] waits,
+) -> Result[(), DrainError[E]] waits {
+    if option.is_some(g.left.input) || option.is_some(g.right.input) {
+        g.stats.spilled_groups += 1
+    }
+    if g.left.count == 0 || g.right.count == 0 {
+        return Ok(())
+    }
+    let total = after_group(g.stats.matches, g.left.count, g.right.count, g.max_matches)
+        ?=> |e| Sort(take e)
+    ready(mut g.left, mut g.stats) ?=> |e| Sort(take e)
+    ready(mut g.right, mut g.stats) ?=> |e| Sort(take e)
+    for _ in 0u64 .. g.left.count {
+        let (a, b) = advance_side(mut g.left, mut g.stats) ?=> |e| Sort(take e)
+        rewind(mut g.right)
+        for _ in 0u64 .. g.right.count {
+            let (c, d) = advance_side(mut g.right, mut g.stats) ?=> |e| Sort(take e)
+            visit(
+                mut state,
+                g.key,
+                list.slice(g.left.h.data, a, b),
+                list.slice(g.right.h.data, c, d),
+            )
+                ?=> |e| Visit(take e)
+        }
+    }
+    g.stats.matches = total
+    g.stats.matched_groups += 1
+    Ok(())
+}
+
+/// Inner equijoin in unsigned byte key order. For each key the first
+/// left row visits all matching right rows, then the second, in input order.
+pub fn drain_join[A, E](
+    take input: Joiner,
+    mut state: A,
+    visit: scoped fn(mut A, Bytes, Bytes, Bytes) -> Result[(), E] waits,
+) -> Result[JoinStats, DrainError[E]] waits {
+    let Joiner(sorter: take sorter, max_matches: cap) = take input
+    let scratch = sorter.scratch
+    let ceiling = sorter.config.scratch_bytes
+    let w = sorter.layout.window
+    let mut group = EqualGroup(
+        key: buffer(w) ?=> |e| Sort(take e),
+        left: side(w) ?=> |e| Sort(take e),
+        right: side(w) ?=> |e| Sort(take e),
+        max_matches: cap,
+        stats: JoinStats(
+            sort: sorter.stats,
+            left_rows: 0,
+            right_rows: 0,
+            matched_groups: 0,
+            matches: 0,
+            spilled_groups: 0,
+            replay_bytes_read: 0,
+            replay_bytes_written: 0,
+            peak_scratch_bytes: 0,
+        ),
+    )
+    let stats = finish(
+        take sorter,
+        mut state,
+        scoped fn(
+            mut out: A,
+            key: Bytes,
+            tagged: Bytes,
+            first: bool,
+            live: u64,
+        ) -> Result[(), DrainError[E]] waits {
+            if first {
+                emit_group(mut group, mut out, visit)?
+                reset_side(mut group.left)
+                reset_side(mut group.right)
+                list.clear(mut group.key)
+                list.append(mut group.key, key)
+            }
+            if list.is_empty(tagged) || tagged[0] > 1 {
+                return Error(Sort(Corrupt))
+            }
+            let value = list.slice(tagged, 1, list.len(tagged))
+            if tagged[0] == 0 {
+                let used = live + reserved(group.right)
+                append_side(mut group.left, scratch, used, ceiling, value, mut group.stats)
+                    ?=> |e| Sort(take e)
+                group.stats.left_rows += 1
+            } else {
+                let used = live + reserved(group.left)
+                append_side(mut group.right, scratch, used, ceiling, value, mut group.stats)
+                    ?=> |e| Sort(take e)
+                group.stats.right_rows += 1
+            }
+            Ok(())
+        },
+    )?
+    emit_group(mut group, mut state, visit)?
+    group.stats.sort = stats
+    group
+        .stats
+        .peak_scratch_bytes = order.max(group.stats.peak_scratch_bytes, stats.peak_scratch_bytes)
+    Ok(group.stats)
+}

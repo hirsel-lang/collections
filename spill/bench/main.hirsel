@@ -75,10 +75,21 @@ pub fn main(argv: Args, clock: Clock, d: Dir, out: Stdout) -> Result[(), String]
         None => "pairs",
         Some(s) => clone(s),
     }
-    let n = number(argv, 1, 100000)?
+    let n = number(
+        argv,
+        1,
+        if mode == "join-hot" {
+            1000u64
+        } else {
+            100000u64
+        },
+    )?
     let memory = number(argv, 2, 1048576)?
     let fan = number(argv, 3, 8)?
     let conf = spill.Config(memory_bytes: memory, scratch_bytes: 68719476736, fan_in: fan)
+    if mode == "join" || mode == "join-hot" {
+        return run_join(mode, n, conf, clock, d, out)
+    }
     if n < 5 || n > 1000000000 {
         return Error("rows must be in 5..1000000000")
     }
@@ -123,7 +134,9 @@ pub fn main(argv: Args, clock: Clock, d: Dir, out: Stdout) -> Result[(), String]
             }
             spill.drain(take w, mut v, expect_blob)
         },
-        _ => return Error("usage: pairs|bytes|sqlite [rows] [memory_bytes] [fan_in]"),
+        _ => return Error(
+            "usage: pairs|bytes|sqlite|join|join-hot [scale] [memory_bytes] [fan_in]",
+        ),
     }
     let s = stats
         ?=> |e| match take e {

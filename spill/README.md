@@ -1,4 +1,4 @@
-# Stable external sort
+# Stable external sort and inner equijoin
 
 `hirsel.ai/spill@1` orders a stream of byte records and feeds consecutive
 equal keys to one reducer. The caller supplies a scratch `Dir`, workspace
@@ -44,6 +44,51 @@ drains reject incompatible byte widths with `Sort(WrongWidth)`. A failed
 push poisons the sorter. Discard it. A drain consumes the sorter, returning
 `Stats`, `Sort(Fault)` or `Visit(E)`. Errors stop delivery immediately.
 Changes the reducer already made remain visible to the caller.
+
+## Join two streams
+
+Use `open_join(scratch, config, max_matches)`. Call `push_left(mut j, key, value)`
+and `push_right(mut j, key, value)` in any order. Keys and values are
+arbitrary bytes, including empty strings. Equality means byte equality.
+A caller that wants missing keys excluded can skip them when feeding rows.
+
+`drain_join(take j, mut state, visit)` gives the callback
+`(mut state, key, left_value, right_value)` for each matching pair.
+Rows arrive in unsigned key order, then by left insertion order, then
+right insertion order. Multiplicity is exact. If three left rows and
+four right rows share a key the visitor sees twelve pairs, even when
+their payloads are identical. A key present on only one side yields none.
+Each callback can wait or abort with `Error(e)`. See the
+[executable consumer](bench/join_cases.hirsel).
+
+The join tags each incoming row with its side and uses the same stable
+sorter. At delivery it buffers only the current key and one window per
+side. Each side that outgrows its window spills to an unlinked file.
+The right group is rewound for every left row. Large duplicate groups can
+therefore cost repeated reads proportional to output size. The complete
+cross product is never allocated. A large unmatched group can spill
+before the end of that key is known.
+
+The join reserves an additional 1024 bytes of metadata and three windows
+within `memory_bytes`. Each window gets the remaining workspace divided by
+`fan_in + 5`, under the same limits as the sorter.
+`max_join_record_bytes(config)` returns one window less the 8-byte header
+and one-byte side tag. Both replay files and the live sort source share
+`scratch_bytes`. At most five file handles are live during delivery.
+Replay file reservations include pending framed payloads.
+
+Before emitting each key, the join checks its exact product against
+the remaining `max_matches`. A group that cannot fit returns
+`Sort(MatchLimit(max_matches))` before emitting any pair for that key.
+This also covers products larger than a u64. Previously visited groups
+remain visible. An error from the visitor stops immediately, including
+mid-group, and returns `Visit(e)`. I/O counter overflow returns
+`Sort(CountOverflow)`.
+
+`JoinStats.sort` reports the input sort. `left_rows`, `right_rows`,
+`matched_groups`, `matches`, `spilled_groups`, `replay_bytes_read`,
+`replay_bytes_written` and `peak_scratch_bytes` describe the join.
+The peak includes both stages and counts each shared reservation once.
 
 ## Bounds and accounting
 
@@ -94,7 +139,7 @@ hirsel prof top /tmp/bytes.hprof --limit 8
 hirsel prof annotate /tmp/bytes.hprof hirsel.ai/spill@1/spill/winner --code
 ```
 
-The benchmark takes a case, row count, workspace bytes and fan-in. It
+The sort benchmark takes a case, row count, workspace bytes and fan-in. It
 prints one JSON object per run. Elapsed time includes generation, sort,
 I/O and validation. Compare `1048576` and `268435456` workspace bytes at
 one million rows to exercise spilling and in-memory delivery. Confirm
@@ -119,3 +164,38 @@ tests at revision `8ed5e7365e6f12f427910188bbf6b254daad2ef6`.
 SQLite's [external sorter](https://github.com/sqlite/sqlite/blob/8ed5e7365e6f12f427910188bbf6b254daad2ef6/src/vdbesort.c)
 is a design reference for bounded merging. These are native sorter
 workloads. They do not measure SQL parsing or database throughput.
+
+## Join workloads
+
+```sh
+/tmp/spill-bench join 100000 1048576 8
+/tmp/spill-bench join 100000 134217728 8
+/tmp/spill-bench join-hot 2000 16384 8
+/tmp/spill-bench join-hot 2000 1048576 8
+hirsel prof run bench --release --frozen --out /tmp/join.hprof -- join 250000 1048576 8
+hirsel prof summary /tmp/join.hprof --work-units 3000000:row
+hirsel prof annotate /tmp/join.hprof hirsel.ai/spill@1/spill/emit_group --code
+```
+
+`join N` adapts DuckDB's
+[external join partition selection](https://github.com/duckdb/duckdb/blob/d1dc88f950d456d72493df452dabdcd13aa413dd/benchmark/micro/join/external_join_partition_selection.benchmark)
+at version 1.4.3 ([MIT notice](bench/NOTICE.md)). The build side has the
+first N nonnegative even keys and N additional copies of key 42. The
+probe side has 10N consecutive keys from zero. The benchmark checks
+all 2N outputs against independently predicted keys and input ordinals.
+At the original N of 10,000,000 it reads 120 million generated rows and
+checks 20 million pairs. Allow at least 7 GB of local scratch for
+`/tmp/spill-bench join 10000000 268435456 16`. This is a single-threaded
+Hirsel operator measurement. The DuckDB benchmark runs a four-thread SQL
+aggregate with a different memory limit.
+
+`join-hot N` puts N rows on each side under one key. It checks all N²
+pairs in left-major order. Compare checksums between small and large
+workspace settings. Normalize by matches when studying replay.
+
+The [join laws](laws/equijoin.hirsel) use SQLite's public-domain
+[join-1.4.1](https://github.com/sqlite/sqlite/blob/8ed5e7365e6f12f427910188bbf6b254daad2ef6/test/join.test#L108-L112)
+composite-key input and answer, a nested-loop oracle, an 8 KiB allocation
+bound, exact scratch limits and overflow cases. PostgreSQL's
+[merge join cursor](https://github.com/postgres/postgres/blob/f8554dee417ffc4540c94cf357f7bf7d4b6e5d80/src/backend/executor/nodeMergejoin.c#L50-L84)
+is the design reference for rewinding the right group.

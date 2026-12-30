@@ -3,7 +3,7 @@ pkg_v1.Package(
     version: "1.0.0",
     min_hirsel: "0.6.0",
     charge: ChargeV1,
-    sources: [("main.hirsel", "main")],
+    sources: [("main.hirsel", "main"), ("join_cases.hirsel", "main")],
     dependencies: [
         ("spill", Path(package: "hirsel.ai/spill", major: 1, path: "..", authority: [Dir])),
         ("std", Toolchain(package: "std", major: 1, authority: [])),

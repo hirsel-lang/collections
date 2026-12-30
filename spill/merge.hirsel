@@ -8,12 +8,16 @@ type Head {
     prefix: u64,
 }
 
+fn head(window: u64, base: u64) -> Result[Head, Fault] {
+    Ok(Head(data: buffer(window)?, base: base, at: 0, payload: 0, next: 0, end: 0, prefix: 0))
+}
+
 type Merge {
     heads: List[Head],
     winners: List[u64],
 }
 
-fn require(mut h: Head, mut f: HostFile, n: u64, mut stats: Stats) -> Result[(), Fault] waits {
+fn require(mut h: Head, mut f: HostFile, n: u64, mut bytes_read: u64) -> Result[(), Fault] waits {
     if n <= list.len(h.data) - h.at {
         return Ok(())
     }
@@ -29,7 +33,7 @@ fn require(mut h: Head, mut f: HostFile, n: u64, mut stats: Stats) -> Result[(),
         if got == 0 {
             return Error(Corrupt)
         }
-        stats.bytes_read += got
+        account(mut bytes_read, got)?
     }
     Ok(())
 }
@@ -38,18 +42,18 @@ fn head_key(h: Head) -> View[Bytes] in h noalloc {
     list.slice(h.data, h.at + 8, h.payload)
 }
 
-fn load_head(mut h: Head, mut f: HostFile, mut stats: Stats) -> Result[(), Fault] waits {
+fn load_head(mut h: Head, mut f: HostFile, mut bytes_read: u64) -> Result[(), Fault] waits {
     let n = h.end - (h.base + h.at)
     if n < 8 {
         return Error(Corrupt)
     }
-    require(mut h, mut f, 8, mut stats)?
+    require(mut h, mut f, 8, mut bytes_read)?
     let key_n = key_size(h.data, h.at)
     let width = 8 + key_n + key_size(h.data, h.at + 4)
     if width > n {
         return Error(Corrupt)
     }
-    require(mut h, mut f, width, mut stats)?
+    require(mut h, mut f, width, mut bytes_read)?
     h.payload = h.at + 8 + key_n
     h.next = h.at + width
     h.prefix = key_prefix(head_key(h))
@@ -105,16 +109,8 @@ fn open_merge(
         if source.size - pos < 8 {
             return Error(Corrupt)
         }
-        let mut h = Head(
-            data: buffer(window)?,
-            base: pos,
-            at: 0,
-            payload: 0,
-            next: 0,
-            end: 0,
-            prefix: 0,
-        )
-        require(mut h, mut source.file, 8, mut stats)?
+        let mut h = head(window, pos)?
+        require(mut h, mut source.file, 8, mut stats.bytes_read)?
         let length: u64 = list.word_le(h.data, 0)
         if length > source.size - pos - 8 {
             return Error(Corrupt)
@@ -122,7 +118,7 @@ fn open_merge(
         h.at = 8
         pos += 8 + length
         h.end = pos
-        load_head(mut h, mut source.file, mut stats)?
+        load_head(mut h, mut source.file, mut stats.bytes_read)?
         list.push(mut m.heads, take h)
         list.push(mut m.winners, i)
     }
@@ -142,7 +138,7 @@ fn step(mut m: Merge, mut f: HostFile, mut stats: Stats) -> Result[(), Fault] wa
         let none = list.len(m.heads)
         m.winners[node] = none
     } else {
-        load_head(mut m.heads[i], mut f, mut stats)?
+        load_head(mut m.heads[i], mut f, mut stats.bytes_read)?
     }
     while node > 1 limit 64 {
         node /= 2

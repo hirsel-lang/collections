@@ -1,0 +1,117 @@
+type JoinCheck {
+    scale: u64,
+    hot: bool,
+    seen: u64,
+    digest: u64,
+}
+
+fn verify_join(mut v: JoinCheck, key: Bytes, a: Bytes, b: Bytes) -> Result[(), String] {
+    if list.len(key) != 8 || list.len(a) != 8 || list.len(b) != 8 {
+        return Error("unexpected record width")
+    }
+    let i = v.seen
+    let (k, left, right) = if v.hot {
+        (42u64, i / v.scale, i % v.scale)
+    } else if i <= 21 {
+        (i * 2, i * 2, i)
+    } else if i < 22 + v.scale {
+        (42u64, 42u64, v.scale + i - 22)
+    } else {
+        let r = i - v.scale
+        (r * 2, r * 2, r)
+    }
+    if list.word_be::[u64](key, 0) != k
+        || list.word_le::[u64](a, 0) != left
+        || list.word_le::[u64](b, 0) != right {
+        return Error("unexpected join row \(i)")
+    }
+    v.digest = int.wrapping_add(int.wrapping_mul(v.digest, 65599), (left << 32) ^ right)
+    v.seen += 1
+    Ok(())
+}
+
+fn run_join(
+    mode: String,
+    n: u64,
+    conf: spill.Config,
+    clock: Clock,
+    d: Dir,
+    out: Stdout,
+) -> Result[(), String] waits {
+    let hot = mode == "join-hot"
+    if (hot && (n < 1 || n > 65536)) || (!hot && (n < 22 || n > 10000000)) {
+        return Error("join scale must be 22..10000000, join-hot 1..65536")
+    }
+    let left_n = if hot {
+        n
+    } else {
+        n * 10
+    }
+    let right_n = if hot {
+        n
+    } else {
+        n * 2
+    }
+    let expected = if hot {
+        n * n
+    } else {
+        right_n
+    }
+    let start = host.mono_ns(clock)
+    let mut join = spill.open_join(d, conf, expected) ?=> |_| "cannot open join"
+    let mut key: Bytes = list.filled(8, 0u8)
+    let mut row: Bytes = list.filled(8, 0u8)
+    for i in 0u64 .. right_n {
+        list.set_word_be(
+            mut key,
+            0,
+            if hot || i >= n {
+                42u64
+            } else {
+                2 * i
+            },
+        )
+        list.set_word_le(mut row, 0, i)
+        spill.push_right(mut join, key, row) ?=> |_| "right push failed"
+    }
+    for i in 0u64 .. left_n {
+        list.set_word_be(
+            mut key,
+            0,
+            if hot {
+                42u64
+            } else {
+                i
+            },
+        )
+        list.set_word_le(mut row, 0, i)
+        spill.push_left(mut join, key, row) ?=> |_| "left push failed"
+    }
+    let mut v = JoinCheck(scale: n, hot: hot, seen: 0, digest: 0)
+    let s = spill.drain_join(take join, mut v, verify_join)
+        ?=> |e| match take e {
+            Visit(take msg) => take msg,
+            Sort(_) => "join refused",
+        }
+    let ns = host.mono_ns(clock) - start
+    if v.seen != expected
+        || s.matches != expected
+        || s.left_rows != left_n
+        || s.right_rows != right_n
+        || s.matched_groups
+            != (
+                if hot {
+                    1u64
+                } else {
+                    n
+                }
+            )
+        || s.sort.rows != left_n + right_n {
+        return Error("incomplete join")
+    }
+    stdout.write(
+        out, "{\"case\":\"\(mode)\",\"scale\":\(n),\"rows\":\(s.sort.rows),\"matches\":\(s.matches),\"groups\":\(s.matched_groups),\"memory_bytes\":\(conf.memory_bytes),\"fan_in\":\(conf.fan_in),\"runs\":\(s.sort.runs),\"passes\":\(s.sort.passes),\"sort_read_bytes\":\(s.sort.bytes_read),\"sort_written_bytes\":\(s.sort.bytes_written),\"spilled_groups\":\(s.spilled_groups),\"replay_read_bytes\":\(s.replay_bytes_read),\"replay_written_bytes\":\(s.replay_bytes_written),\"peak_scratch_bytes\":\(s.peak_scratch_bytes),\"elapsed_ns\":\(ns),\"checksum\":\(v.digest)}\n",
+    )
+        ?=> |_| "stdout"
+    Ok(())
+}
