@@ -1,0 +1,24 @@
+pkg_v1.Workspace(
+    members: ["bench"],
+    root_package: Some(Package(
+        name: "hirsel.ai/spill",
+        version: "1.0.0",
+        min_hirsel: "0.6.0",
+        description: Some("Bounded external sort with stable keys and streaming reduction."),
+        topics: Some(["sort", "spill", "aggregation"]),
+        license: Some("MIT"),
+        charge: ChargeV1,
+        sources: [
+            ("sort.hirsel", "spill"),
+            ("tape.hirsel", "spill"),
+            ("merge.hirsel", "spill"),
+        ],
+        dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
+        tests: Some(Tests(
+            sources: [("laws/sort.hirsel", "spill")],
+            root_limit: Some(268435456),
+            grants: [Dir(".")],
+            runs: [],
+        )),
+    )),
+)

@@ -1,0 +1,293 @@
+fn tiny(fan: u64) -> Config {
+    Config(memory_bytes: 8192, scratch_bytes: 67108864, fan_in: fan)
+}
+
+type Oracle {
+    expected: List[(Bytes, u64)],
+    at: u64,
+    groups: u64,
+}
+
+fn expect(mut m: Oracle, key: Bytes, value: u64, first: bool) -> Result[(), String] waits {
+    if m.at >= list.len(m.expected) {
+        return Error("extra row")
+    }
+    let i = m.at
+    if key != m.expected[i].0 || value != m.expected[i].1 {
+        return Error("row differs at \(i)")
+    }
+    if first != (i == 0 || m.expected[i - 1].0 != key) {
+        return Error("group boundary differs at \(i)")
+    }
+    if first {
+        m.groups += 1
+    }
+    m.at += 1
+    Ok(())
+}
+
+fn same_as_stable(d: Dir, conf: Config, rows: List[Bytes]) -> Result[Stats, String] waits {
+    let mut w = open(d, conf) ?=> |_| "cannot open"
+    let mut m = Oracle(expected: [], at: 0, groups: 0)
+    for i in 0u64 .. list.len(rows) {
+        push_u64(mut w, rows[i], i) ?=> |_| "cannot push row \(i)"
+        list.push(mut m.expected, (clone(rows[i]), i))
+    }
+    list.sort_stable(
+        mut m.expected,
+        fn(a: (Bytes, u64), b: (Bytes, u64)) -> Order {
+            list.compare_bytes(a.0, b.0)
+        },
+    )
+    let stats = drain_u64(take w, mut m, expect)
+        ?=> |e| match take e {
+            Visit(take s) => take s,
+            Sort(_) => "drain failed",
+        }
+    assert(m.at == list.len(rows))
+    assert(stats.rows == m.at && stats.groups == m.groups)
+    assert(stats.peak_scratch_bytes <= conf.scratch_bytes)
+    Ok(stats)
+}
+
+@test
+fn stable_bytes_across_fan_in_and_empty_prefixes(d: Dir) -> Result[(), String] waits {
+    let empty = same_as_stable(d, tiny(3), [])?
+    assert(empty.rows == 0 && empty.runs == 0 && empty.groups == 0)
+    let keys: List[
+        Bytes,
+    ] = [
+        b"",
+        b"a",
+        [0],
+        [0, 0],
+        [128],
+        [255, 0],
+        b"abc",
+        b"abcdefghij",
+        b"abcdefgh",
+        b"abcdefghi",
+        [97, 0],
+        [97, 0, 0],
+        [255],
+        [0, 1],
+    ]
+    let small = same_as_stable(d, tiny(2), keys)?
+    assert(small.runs == 0 && small.bytes_written == 0 && small.bytes_read == 0)
+    let mut input: List[Bytes] = []
+    for i in 0u64 .. 1709 {
+        list.push(mut input, clone(keys[(i * 3 + i / 7) % list.len(keys)]))
+    }
+    for fan in [2u64, 3u64, 5u64, 11u64] {
+        let s = same_as_stable(d, tiny(fan), input)?
+        assert(s.runs > fan && s.passes > 1)
+    }
+    Ok(())
+}
+
+@test
+fn prefix_order_property() -> Result[(), ()] {
+    std.prop.check(
+        std.prop.config(),
+        std.prop.pair(std.prop.bytes_of(0, 80), std.prop.bytes_of(0, 80)),
+        fn(keys: (Bytes, Bytes)) -> Result[(), String] {
+            let a = key_prefix(keys.0)
+            let b = key_prefix(keys.1)
+            if a != b && order.compare(a, b) != list.compare_bytes(keys.0, keys.1) {
+                return Error("prefix order contradicts the full key")
+            }
+            Ok(())
+        },
+    )
+}
+
+type Counts {
+    groups: List[u64],
+    count: u64,
+}
+
+fn sqlite_fold(
+    mut state: Counts,
+    key: Bytes,
+    value: Bytes,
+    first: bool,
+) -> Result[(), String] waits {
+    if list.len(key) != 1 || list.len(value) != 100 {
+        return Error("record changed width")
+    }
+    let g: u64 = int.widen(key[0])
+    if g >= 5 || first != (state.groups[g] == 0) || g != state.count / 20000 {
+        return Error("incorrect group boundary")
+    }
+    let expected = (
+        if g == 0 {
+            5u64
+        } else {
+            g
+        }
+    )
+        + state.groups[g] * 5
+    let x: u64 = list.word_le(value, 0)
+    if x != expected || list.word_le::[u64](value, 92) != (expected ^ 0xff00ff) {
+        return Error("payload changed or unstable")
+    }
+    state.groups[g] += 1
+    state.count += 1
+    Ok(())
+}
+
+@test
+fn sqlite_sort2_five_groups(d: Dir) -> Result[(), String] waits {
+    let c = Config(memory_bytes: 262144, scratch_bytes: 33554432, fan_in: 7)
+    let mut w = result.unwrap(open(d, c))
+    let mut key: Bytes = [0]
+    let mut value: Bytes = list.filled(100, 0u8)
+    for i in 1u64 .. 100001 {
+        key[0] = int.truncate(i % 5)
+        list.set_word_le(mut value, 0, i)
+        list.set_word_le(mut value, 92, i ^ 0xff00ff)
+        push(mut w, key, value) ?=> |_| "cannot push"
+    }
+    let mut c = Counts(groups: [0, 0, 0, 0, 0], count: 0)
+    let stats = drain(take w, mut c, sqlite_fold)
+        ?=> |e| match take e {
+            Visit(take s) => take s,
+            Sort(_) => "drain failed",
+        }
+    assert(stats.rows == 100000 && stats.groups == 5 && stats.passes >= 2)
+    assert(c.groups == [20000, 20000, 20000, 20000, 20000])
+    Ok(())
+}
+
+@test
+fn sqlite_sort3_large_records(d: Dir) -> Result[(), String] waits {
+    let c = Config(memory_bytes: 65536, scratch_bytes: 8388608, fan_in: 4)
+    let mut input: List[Bytes] = []
+    let mut rng = std.rand.new(5000, 256)
+    for _ in 0u64 .. 256 {
+        let mut b: Bytes = list.filled(5000, 0u8)
+        for i in 0u64 .. 625 {
+            list.set_word_le(mut b, i * 8, std.rand.next(mut rng))
+        }
+        list.push(mut input, take b)
+    }
+    let stats = same_as_stable(d, c, input)?
+    assert(stats.rows == 256 && stats.groups == 256 && stats.passes >= 2)
+    Ok(())
+}
+
+fn ignore(mut seen: u64, _key: u64, _value: u64, _first: bool) -> Result[(), u64] {
+    seen += 1
+    Ok(())
+}
+
+fn stop(mut seen: u64, _key: u64, _value: u64, _first: bool) -> Result[(), u64] waits {
+    if seen == 17 {
+        return Error(seen)
+    }
+    seen += 1
+    Ok(())
+}
+
+fn fill_pairs(d: Dir, conf: Config, n: u64) -> Result[Sorter, Fault] waits {
+    let mut input = open(d, conf)?
+    for i in 0u64 .. n {
+        push_pair(mut input, n - i, i)?
+    }
+    Ok(take input)
+}
+
+fn clean(d: Dir) -> Result[(), String] waits {
+    let mut entries: List[std.dir.Entry] = []
+    std.dir.list(d, mut entries, None) ?=> |_| "list failed"
+    if !list.is_empty(entries) {
+        return Error("temporary file remains")
+    }
+    Ok(())
+}
+
+fn isolated(
+    root: Dir,
+    run: scoped fn(Dir) -> Result[(), String] waits,
+) -> Result[(), String] waits {
+    let mut name = string.with_capacity(host.TEMP_NAME_SPARE_BYTES)
+    let d = std.dir.create_temp(root, mut name) ?=> |_| "cannot create scratch directory"
+    let outcome = run(d)
+    std.dir.remove_all(root, name) ?=> |_| "cannot remove scratch directory"
+    take outcome
+}
+
+@test
+fn clean_scratch_and_exact_prefix_on_early_exit(d: Dir) -> Result[(), String] waits {
+    isolated(d, check_cleanup)
+}
+
+fn check_cleanup(d: Dir) -> Result[(), String] waits {
+    let mut count = 0u64
+    let rows = result.unwrap(fill_pairs(d, tiny(3), 1309))
+    clean(d)?
+    let Error(Visit(17)) = drain_pairs(take rows, mut count, stop) else {
+        return Error("expected early stop")
+    }
+    assert(count == 17)
+    let Error(Io(Denied)) = fill_pairs(host.read_only(d), tiny(2), 500) else {
+        return Error("scratch denial must propagate")
+    }
+    let small = result.unwrap(fill_pairs(host.read_only(d), tiny(2), 2))
+    let stats = result.unwrap(drain_pairs(take small, mut count, ignore))
+    assert(count == 19 && stats.runs == 0)
+    clean(d)
+}
+
+@test
+fn budgets_and_failed_append(d: Dir) -> Result[(), String] waits {
+    isolated(d, check_budgets)
+}
+
+fn check_budgets(d: Dir) -> Result[(), String] waits {
+    let mut conf = tiny(2)
+    conf.scratch_bytes = 0
+    let mut w = result.unwrap(open(d, conf))
+    let max_n = result.unwrap(max_record_bytes(conf))
+    let key = list.filled(max_n, 1u8)
+    push(mut w, key, b"") ?=> |_| "refused max key"
+    let Error(RecordLimit(n)) = push(mut w, key, b"x") else {
+        return Error("accepted oversize key")
+    }
+    assert(n == max_n)
+    let Error(Poisoned) = push_pair(mut w, 0, 0) else {
+        return Error("resumed after failed push")
+    }
+    let mut seen = 0u64
+    let Error(Sort(Poisoned)) = drain_pairs(take w, mut seen, ignore) else {
+        return Error("drained failed sorter")
+    }
+    let Error(ScratchLimit) = fill_pairs(host.read_only(d), conf, 512) else {
+        return Error("accepted zero scratch spill")
+    }
+    let mut mismatch = result.unwrap(open(d, conf))
+    push(mut mismatch, b"a", b"x") ?=> |_| "refused short key"
+    let Error(Sort(WrongWidth)) = drain_pairs(take mismatch, mut seen, ignore) else {
+        return Error("converted short key")
+    }
+    for fan in [0u64, 1u64, 65537u64] {
+        let Error(InvalidConfig) = open(d, tiny(fan)) else {
+            return Error("accepted invalid fan-in")
+        }
+    }
+    let unbounded = result.unwrap(fill_pairs(d, tiny(2), 634))
+    let baseline = result.unwrap(drain_pairs(take unbounded, mut seen, ignore))
+    assert(baseline.peak_scratch_bytes > 0 && baseline.passes > 1)
+    conf.scratch_bytes = baseline.peak_scratch_bytes
+    let fits = result.unwrap(fill_pairs(d, conf, 634))
+    let stats = result.unwrap(drain_pairs(take fits, mut seen, ignore))
+    assert(stats.peak_scratch_bytes == conf.scratch_bytes)
+    seen = 0
+    conf.scratch_bytes -= 1
+    let short = result.unwrap(fill_pairs(d, conf, 634))
+    let Error(Sort(ScratchLimit)) = drain_pairs(take short, mut seen, ignore) else {
+        return Error("exceeded scratch cap during merge")
+    }
+    assert(seen == 0)
+    clean(d)
+}

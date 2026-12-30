@@ -1,0 +1,181 @@
+type Head {
+    data: Bytes,
+    base: u64,
+    at: u64,
+    payload: u64,
+    next: u64,
+    end: u64,
+    prefix: u64,
+}
+
+type Merge {
+    heads: List[Head],
+    winners: List[u64],
+}
+
+fn require(mut h: Head, mut f: HostFile, n: u64, mut stats: Stats) -> Result[(), Fault] waits {
+    if n <= list.len(h.data) - h.at {
+        return Ok(())
+    }
+    if n > list.capacity(h.data) {
+        return Error(Corrupt)
+    }
+    h.base += h.at
+    h.at = 0
+    list.clear(mut h.data)
+    while list.len(h.data) < n limit n {
+        let start = h.base + list.len(h.data)
+        let got = host.read_at(mut f, start, mut h.data) ?=> |e| Io(e)
+        if got == 0 {
+            return Error(Corrupt)
+        }
+        stats.bytes_read += got
+    }
+    Ok(())
+}
+
+fn head_key(h: Head) -> View[Bytes] in h noalloc {
+    list.slice(h.data, h.at + 8, h.payload)
+}
+
+fn load_head(mut h: Head, mut f: HostFile, mut stats: Stats) -> Result[(), Fault] waits {
+    let n = h.end - (h.base + h.at)
+    if n < 8 {
+        return Error(Corrupt)
+    }
+    require(mut h, mut f, 8, mut stats)?
+    let key_n = key_size(h.data, h.at)
+    let width = 8 + key_n + key_size(h.data, h.at + 4)
+    if width > n {
+        return Error(Corrupt)
+    }
+    require(mut h, mut f, width, mut stats)?
+    h.payload = h.at + 8 + key_n
+    h.next = h.at + width
+    h.prefix = key_prefix(head_key(h))
+    Ok(())
+}
+
+fn winner(heads: List[Head], a: u64, b: u64) -> u64 {
+    if a == list.len(heads) {
+        return b
+    }
+    if b == list.len(heads) {
+        return a
+    }
+    let left = heads[a]
+    let right = heads[b]
+    if left.prefix != right.prefix {
+        return if left.prefix < right.prefix {
+            a
+        } else {
+            b
+        }
+    }
+    let x = head_key(left)
+    let y = head_key(right)
+    if list.len(x) <= 8 && list.len(x) == list.len(y) {
+        return order.min(a, b)
+    }
+    match list.compare_bytes(x, y) {
+        Less => a,
+        Greater => b,
+        Equal => order.min(a, b),
+    }
+}
+
+fn play(mut m: Merge, i: u64) {
+    let first = m.winners[2 * i]
+    let second = m.winners[2 * i + 1]
+    m.winners[i] = winner(m.heads, first, second)
+}
+
+fn open_merge(
+    mut source: Source,
+    mut pos: u64,
+    n: u64,
+    window: u64,
+    mut stats: Stats,
+) -> Result[Merge, Fault] waits {
+    let mut m = Merge(heads: list.new(), winners: list.new())
+    list.try_reserve(mut m.heads, n) ?=> |c| Allocation(c)
+    list.try_reserve(mut m.winners, n * 2) ?=> |c| Allocation(c)
+    list.fill(mut m.winners, n, 0u64)
+    for i in 0u64 .. n {
+        if source.size - pos < 8 {
+            return Error(Corrupt)
+        }
+        let mut h = Head(
+            data: buffer(window)?,
+            base: pos,
+            at: 0,
+            payload: 0,
+            next: 0,
+            end: 0,
+            prefix: 0,
+        )
+        require(mut h, mut source.file, 8, mut stats)?
+        let length: u64 = list.word_le(h.data, 0)
+        if length > source.size - pos - 8 {
+            return Error(Corrupt)
+        }
+        h.at = 8
+        pos += 8 + length
+        h.end = pos
+        load_head(mut h, mut source.file, mut stats)?
+        list.push(mut m.heads, take h)
+        list.push(mut m.winners, i)
+    }
+    let mut at = n
+    while at > 1 limit n {
+        at -= 1
+        play(mut m, at)
+    }
+    Ok(take m)
+}
+
+fn step(mut m: Merge, mut f: HostFile, mut stats: Stats) -> Result[(), Fault] waits {
+    let i = m.winners[1]
+    m.heads[i].at = m.heads[i].next
+    let mut node = list.len(m.heads) + i
+    if m.heads[i].base + m.heads[i].at == m.heads[i].end {
+        let none = list.len(m.heads)
+        m.winners[node] = none
+    } else {
+        load_head(mut m.heads[i], mut f, mut stats)?
+    }
+    while node > 1 limit 64 {
+        node /= 2
+        play(mut m, node)
+    }
+    Ok(())
+}
+
+fn pass(
+    mut source: Source,
+    scratch: Dir,
+    config: Config,
+    window: u64,
+    mut stats: Stats,
+) -> Result[Source, Fault] waits {
+    let mut out = new_tape(scratch, window)?
+    let mut pos = 0u64
+    let mut left = source.runs
+    while left != 0 limit source.runs {
+        let n = order.min(left, config.fan_in)
+        let from = pos
+        let mut m = open_merge(mut source, mut pos, n, window, mut stats)?
+        start_run(mut out, pos - from - n * 8, config.scratch_bytes - source.size)?
+        while m.winners[1] < n forever {
+            let h = m.heads[m.winners[1]]
+            put_record(mut out, list.slice(h.data, h.at, h.next))?
+            step(mut m, mut source.file, mut stats)?
+        }
+        left -= n
+    }
+    if pos != source.size {
+        return Error(Corrupt)
+    }
+    stats.passes += 1
+    seal(take out, source.size, mut stats)
+}

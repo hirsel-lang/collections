@@ -18,8 +18,13 @@ jobs:
     with:
       seed: bootstrap-06efdfa8
       seed-sha256: 54de663e83a3da9653875764a8c0a6f3f2a17661b27c57430b8de356114b740a
-      tests: . --grant Tasks --grant Cores=3
-      floors: '{". --grant Tasks --grant Cores=3": 36}'
+      paths: |-
+        .
+        spill
+      tests: |-
+        . --grant Tasks --grant Cores=3
+        spill --grant Fs
+      floors: '{". --grant Tasks --grant Cores=3": 36, "spill --grant Fs": 6}'
       required: |-
         hirsel.ai/collections@1/roaring_laws/sorted_model_covers_container_shapes_and_boundary
         hirsel.ai/collections@1/dlist_laws/invalid_and_recycled_handles_are_harmless
@@ -57,6 +62,12 @@ jobs:
         hirsel.ai/collections@1/projection_laws/first_seen_keys_and_noncommutative_fold
         hirsel.ai/collections@1/projection_laws/overflow_refuses_the_first_bad_row
         hirsel.ai/collections@1/reduce_laws/ordered_ranges_and_cleanup
+        hirsel.ai/spill@1/spill/budgets_and_failed_append
+        hirsel.ai/spill@1/spill/clean_scratch_and_exact_prefix_on_early_exit
+        hirsel.ai/spill@1/spill/prefix_order_property
+        hirsel.ai/spill@1/spill/sqlite_sort2_five_groups
+        hirsel.ai/spill@1/spill/sqlite_sort3_large_records
+        hirsel.ai/spill@1/spill/stable_bytes_across_fan_in_and_empty_prefixes
 
   consumer:
     name: packed consumer

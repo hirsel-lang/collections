@@ -1,0 +1,87 @@
+resource type Unlink {
+    dir: Dir,
+    name: String,
+    armed: bool,
+} drop(u) {
+    if u.armed {
+        let _ = host.remove(u.dir, u.name)
+    }
+}
+
+type Tape {
+    input: HostFile,
+    output: HostFile,
+    size: u64,
+    runs: u64,
+    pending: Bytes,
+}
+
+type Source {
+    file: HostFile,
+    size: u64,
+    runs: u64,
+}
+
+fn buffer(n: u64) -> Result[Bytes, Fault] {
+    let mut b: Bytes = list.new()
+    list.try_reserve(mut b, n) ?=> |c| Allocation(c)
+    Ok(take b)
+}
+
+fn new_tape(scratch: Dir, window: u64) -> Result[Tape, Fault] waits {
+    let pending = buffer(window)?
+    let prefix = ".spill-"
+    let mut path = string.with_capacity(string.byte_len(prefix) + host.TEMP_NAME_SPARE_BYTES)
+    string.push(mut path, prefix)
+    let mut clean = Unlink(dir: scratch, name: take path, armed: false) ?=> |(c, _)| Allocation(c)
+    let output = std.file.create_temp(scratch, mut clean.name) ?=> |e| Io(e)
+    clean.armed = true
+    let read = host.open(scratch, clean.name, Read)
+    if let Error(e) = host.remove(scratch, clean.name) {
+        return Error(Cleanup(clone(clean.name), e))
+    }
+    clean.armed = false
+    let input = read ?=> |e| Io(e)
+    Ok(Tape(input: take input, output: take output, size: 0, runs: 0, pending: take pending))
+}
+
+fn send(mut t: Tape) -> Result[(), Fault] waits {
+    let n = list.len(t.pending)
+    if n > 0 {
+        host.write(mut t.output, t.pending) ?=> |e| Io(e.error)
+        t.size += n
+        list.clear(mut t.pending)
+    }
+    Ok(())
+}
+
+fn start_run(mut t: Tape, size: u64, ceiling: u64) -> Result[(), Fault] waits {
+    let used = t.size + list.len(t.pending)
+    if 8 + size > ceiling - used {
+        return Error(ScratchLimit)
+    }
+    if list.capacity(t.pending) - list.len(t.pending) < 8 {
+        send(mut t)?
+    }
+    list.put_word_le(mut t.pending, size)
+    t.runs += 1
+    Ok(())
+}
+
+fn put_record(mut t: Tape, record: Bytes) -> Result[(), Fault] waits {
+    if list.len(record) > list.capacity(t.pending) - list.len(t.pending) {
+        send(mut t)?
+    }
+    list.append(mut t.pending, record)
+    Ok(())
+}
+
+fn seal(take t: Tape, previous: u64, mut stats: Stats) -> Result[Source, Fault] waits {
+    let mut tape = take t
+    send(mut tape)?
+    let Tape(input: take f, output: take out, size: n, runs: k, pending: _) = take tape
+    host.close(take out) ?=> |e| Io(e)
+    stats.bytes_written += n
+    stats.peak_scratch_bytes = order.max(stats.peak_scratch_bytes, n + previous)
+    Ok(Source(file: take f, size: n, runs: k))
+}

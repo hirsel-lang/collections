@@ -1,0 +1,142 @@
+type Verify {
+    n: u64,
+    keys: u64,
+    key: u64,
+    first: bool,
+    position: u64,
+    seen: u64,
+    digest: u64,
+}
+
+fn expect(mut v: Verify, key: u64, data: u64, first: bool) -> Result[(), String] waits {
+    if v.seen >= v.n || first != v.first || key != v.key || data != v.position {
+        return Error("unexpected record \(v.seen) at key \(v.key), row \(v.position)")
+    }
+    v.digest = int.wrapping_add(int.wrapping_mul(v.digest, 65599), data ^ key)
+    v.seen += 1
+    v.position += v.keys
+    v.first = v.position >= v.n
+    if v.first {
+        v.key += 1
+        v.position = v.key * 30599 % v.keys
+    }
+    Ok(())
+}
+
+fn expect_text(mut v: Verify, key: Bytes, data: u64, first: bool) -> Result[(), String] waits {
+    let n = 8 + v.key % 48
+    if list.len(key) != n || list.word_be::[u64](key, 0) != v.key {
+        return Error("bad variable key")
+    }
+    for i in 8u64 .. n {
+        if key[i] != 97 {
+            return Error("bad key tail")
+        }
+    }
+    expect(mut v, v.key, data, first)
+}
+
+fn expect_blob(mut v: Verify, key: Bytes, data: Bytes, first: bool) -> Result[(), String] waits {
+    if list.len(key) != 8
+        || list.word_be::[u64](key, 0) != v.key
+        || list.len(data) != 100
+        || first != v.first
+        || list.word_le::[u64](data, 0) != v.position {
+        return Error("bad group or payload at record \(v.seen)")
+    }
+    for j in 8u64 .. 100 {
+        if data[j] != int.truncate::[u64, u8](v.position + j) {
+            return Error("corrupt payload")
+        }
+    }
+    v.digest = int.wrapping_add(int.wrapping_mul(v.digest, 65599), v.position ^ v.key)
+    v.seen += 1
+    v.position += 5
+    v.first = v.position > v.n
+    if v.first {
+        v.key += 1
+        v.position = v.key
+    }
+    Ok(())
+}
+
+fn number(argv: Args, idx: u64, fallback: u64) -> Result[u64, String] {
+    match args.get(argv, idx) {
+        None => Ok(fallback),
+        Some(s) => {
+            let n: u64 = int.parse(s) ?=> |_| "use decimal integers"
+            Ok(n)
+        },
+    }
+}
+
+pub fn main(argv: Args, clock: Clock, d: Dir, out: Stdout) -> Result[(), String] waits {
+    let mode = match args.get(argv, 0) {
+        None => "pairs",
+        Some(s) => clone(s),
+    }
+    let n = number(argv, 1, 100000)?
+    let memory = number(argv, 2, 1048576)?
+    let fan = number(argv, 3, 8)?
+    let conf = spill.Config(memory_bytes: memory, scratch_bytes: 68719476736, fan_in: fan)
+    if n < 5 || n > 1000000000 {
+        return Error("rows must be in 5..1000000000")
+    }
+    let mut keys = 1u64
+    while keys <= n / 2 && keys < 65536 limit 17 {
+        keys *= 2
+    }
+    let mut v = Verify(n: n, keys: keys, key: 0, first: true, position: 0, seen: 0, digest: 0)
+    let start = host.mono_ns(clock)
+    let mut w = spill.open(d, conf) ?=> |_| "open refused"
+    let stats = match mode {
+        "pairs" => {
+            for i in 0u64 .. n {
+                spill.push_pair(mut w, (40503 * i) % keys, i) ?=> |_| "pair push failed"
+            }
+            spill.drain_pairs(take w, mut v, expect)
+        },
+        "bytes" => {
+            let mut k: Bytes = list.with_capacity(56)
+            for i in 0u64 .. n {
+                let key = (40503 * i) % keys
+                list.clear(mut k)
+                list.put_word_be(mut k, key)
+                list.fill(mut k, key % 48, 97u8)
+                spill.push_u64(mut w, k, i) ?=> |_| "bytes push failed"
+            }
+            spill.drain_u64(take w, mut v, expect_text)
+        },
+        "sqlite" => {
+            v.keys = 5
+            v.position = 5
+            let mut k: Bytes = list.with_capacity(8)
+            let mut b: Bytes = list.filled(100, 0u8)
+            for i in 1u64 .. n + 1 {
+                list.clear(mut k)
+                list.put_word_be(mut k, i % 5)
+                list.set_word_le(mut b, 0, i)
+                for j in 8u64 .. 100 {
+                    b[j] = int.truncate(i + j)
+                }
+                spill.push(mut w, k, b) ?=> |_| "blob push failed"
+            }
+            spill.drain(take w, mut v, expect_blob)
+        },
+        _ => return Error("usage: pairs|bytes|sqlite [rows] [memory_bytes] [fan_in]"),
+    }
+    let s = stats
+        ?=> |e| match take e {
+            Visit(take msg) => take msg,
+            Sort(_) => "sort refused",
+        }
+    let ns = host.mono_ns(clock) - start
+    if v.seen != n || s.rows != n || s.groups != v.keys || v.key != v.keys {
+        return Error("incomplete result")
+    }
+    stdout.write(
+        out, "{\"case\":\"\(mode)\",\"rows\":\(n),\"groups\":\(s.groups),\"memory_bytes\":\(memory),\"fan_in\":\(fan),\"runs\":\(s.runs),\"passes\":\(s.passes),\"read_bytes\":\(s.bytes_read),\"written_bytes\":\(s.bytes_written),\"peak_scratch_bytes\":\(s.peak_scratch_bytes),\"elapsed_ns\":\(ns),\"checksum\":\(v.digest)}\n",
+    )
+        ?=> |_| "stdout"
+    Ok(())
+}

@@ -1,0 +1,339 @@
+/// Total sorter workspace and temporary-file lengths, in bytes. fan_in is
+/// the maximum number of sorted runs merged at once.
+pub type Config: plain + cross {
+    memory_bytes: u64,
+    scratch_bytes: u64,
+    fan_in: u64,
+}
+
+pub fn config() -> Config {
+    Config(memory_bytes: 67108864, scratch_bytes: 68719476736, fan_in: 16)
+}
+
+pub type Stats: plain + cross {
+    rows: u64,
+    groups: u64,
+    runs: u64,
+    passes: u64,
+    bytes_read: u64,
+    bytes_written: u64,
+    peak_scratch_bytes: u64,
+}
+
+pub type Fault =
+    InvalidConfig
+    | RecordLimit(u64)
+    | ScratchLimit
+    | Allocation(Capacity)
+    | Io(IoError)
+    | Cleanup(String, IoError)
+    | Corrupt
+    | WrongWidth
+    | Poisoned
+
+pub type DrainError[E] = Sort(Fault) | Visit(E)
+
+type Layout: plain {
+    window: u64,
+    raw: u64,
+    slots: u64,
+}
+
+fn layout(c: Config) -> Result[Layout, Fault] {
+    if c.fan_in < 2 || c.fan_in > 65536 || c.memory_bytes > 0x7fffffffffffffff {
+        return Error(InvalidConfig)
+    }
+    let metadata = 4096 + c.fan_in * 160
+    if c.memory_bytes <= metadata {
+        return Error(InvalidConfig)
+    }
+    let available = c.memory_bytes - metadata
+    let window = order.min(available / (c.fan_in + 2), 0xffffffffu64)
+    if window < 64 {
+        return Error(InvalidConfig)
+    }
+    let slots = (available - window) / 40
+    Ok(Layout(window: window, raw: available - window - slots * 16, slots: slots))
+}
+
+pub fn max_record_bytes(c: Config) -> Result[u64, Fault] {
+    let l = layout(c)?
+    Ok(l.window - 8)
+}
+
+pub opaque type Sorter {
+    scratch: Dir,
+    config: Config,
+    layout: Layout,
+    data: Bytes,
+    slots: List[(u64, u64)],
+    tape: Option[Tape],
+    stats: Stats,
+    poisoned: bool,
+}
+
+pub fn open(scratch: Dir, config: Config) -> Result[Sorter, Fault] {
+    let l = layout(config)?
+    let mut data: Bytes = list.new()
+    let mut slots: List[(u64, u64)] = list.new()
+    list.try_reserve(mut data, l.raw) ?=> |c| Allocation(c)
+    list.try_reserve(mut slots, l.slots) ?=> |c| Allocation(c)
+    Ok(Sorter(
+        scratch: scratch,
+        config: config,
+        layout: l,
+        data: take data,
+        slots: take slots,
+        tape: None,
+        stats: Stats(
+            rows: 0,
+            groups: 0,
+            runs: 0,
+            passes: 0,
+            bytes_read: 0,
+            bytes_written: 0,
+            peak_scratch_bytes: 0,
+        ),
+        poisoned: false,
+    ))
+}
+
+fn key_prefix(k: Bytes) -> u64 noalloc {
+    let n = list.len(k)
+    if n >= 8 {
+        return list.word_be(k, 0)
+    }
+    let mut prefix = 0u64
+    for i in 0u64 .. n {
+        prefix |= int.widen(k[i]) << (56 - i * 8)
+    }
+    prefix
+}
+
+fn key_size(raw: Bytes, at: u64) -> u64 noalloc {
+    int.widen(list.word_le::[u32](raw, at))
+}
+
+fn row_width(raw: Bytes, at: u64) -> u64 noalloc {
+    8 + key_size(raw, at) + key_size(raw, at + 4)
+}
+
+fn row_key(raw: Bytes, at: u64) -> View[Bytes] in raw noalloc {
+    list.slice(raw, at + 8, at + 8 + key_size(raw, at))
+}
+
+fn row_value(raw: Bytes, at: u64) -> View[Bytes] in raw noalloc {
+    list.slice(raw, at + 8 + key_size(raw, at), at + row_width(raw, at))
+}
+
+fn sort_run(data: Bytes, mut slots: List[(u64, u64)]) {
+    list.sort(
+        mut slots,
+        scoped fn(a: (u64, u64), b: (u64, u64)) -> Order {
+            if a.0 != b.0 {
+                return order.compare(a.0, b.0)
+            }
+            match list.compare_bytes(row_key(data, a.1), row_key(data, b.1)) {
+                Equal => order.compare(a.1, b.1),
+                Less => Less,
+                Greater => Greater,
+            }
+        },
+    )
+}
+
+fn flush(mut s: Sorter) -> Result[(), Fault] waits {
+    if list.is_empty(s.slots) {
+        return Ok(())
+    }
+    if 8 + list.len(s.data) > s.config.scratch_bytes {
+        return Error(ScratchLimit)
+    }
+    let mut t = match replace(mut s.tape, None) {
+        Some(take previous) => take previous,
+        None => new_tape(s.scratch, s.layout.window)?,
+    }
+    sort_run(s.data, mut s.slots)
+    start_run(mut t, list.len(s.data), s.config.scratch_bytes)?
+    for slot in s.slots {
+        let start = slot.1
+        put_record(mut t, list.slice(s.data, start, start + row_width(s.data, start)))?
+    }
+    s.stats.runs += 1
+    s.tape = Some(take t)
+    list.clear(mut s.data)
+    list.clear(mut s.slots)
+    Ok(())
+}
+
+fn begin(mut s: Sorter, prefix: u64, k: u64, v: u64) -> Result[(), Fault] waits {
+    if s.poisoned {
+        return Error(Poisoned)
+    }
+    s.poisoned = true
+    let max_len = s.layout.window - 8
+    if k > max_len || v > max_len - k {
+        return Error(RecordLimit(max_len))
+    }
+    if list.len(s.slots) == s.layout.slots || 8 + k + v > s.layout.raw - list.len(s.data) {
+        flush(mut s)?
+    }
+    list.push(mut s.slots, (prefix, list.len(s.data)))
+    list.put_word_le(mut s.data, int.truncate::[u64, u32](k))
+    list.put_word_le(mut s.data, int.truncate::[u64, u32](v))
+    s.stats.rows += 1
+    s.poisoned = false
+    Ok(())
+}
+
+pub fn push(mut s: Sorter, key: Bytes, value: Bytes) -> Result[(), Fault] waits {
+    begin(mut s, key_prefix(key), list.len(key), list.len(value))?
+    list.append(mut s.data, key)
+    list.append(mut s.data, value)
+    Ok(())
+}
+
+pub fn push_u64(mut s: Sorter, key: Bytes, value: u64) -> Result[(), Fault] waits {
+    begin(mut s, key_prefix(key), list.len(key), 8)?
+    list.append(mut s.data, key)
+    list.put_word_le(mut s.data, value)
+    Ok(())
+}
+
+pub fn push_pair(mut s: Sorter, key: u64, value: u64) -> Result[(), Fault] waits {
+    begin(mut s, key, 8, 8)?
+    list.put_word_be(mut s.data, key)
+    list.put_word_le(mut s.data, value)
+    Ok(())
+}
+
+fn finish[A, E](
+    take input: Sorter,
+    mut state: A,
+    visit: scoped fn(mut A, Bytes, Bytes, bool) -> Result[(), DrainError[E]] waits,
+) -> Result[Stats, DrainError[E]] waits {
+    let mut s = take input
+    if s.poisoned {
+        return Error(Sort(Poisoned))
+    }
+    if option.is_none(s.tape) {
+        sort_run(s.data, mut s.slots)
+        let mut last = 0u64
+        for slot in s.slots {
+            let at = slot.1
+            let key = row_key(s.data, at)
+            let first = s.stats.groups == 0
+                || list.compare_bytes(key, row_key(s.data, last)) != Equal
+            if first {
+                s.stats.groups += 1
+            }
+            visit(mut state, key, row_value(s.data, at), first)?
+            last = at
+        }
+        return Ok(s.stats)
+    }
+    flush(mut s) ?=> |e| Sort(take e)
+    s.slots = list.new()
+    s.data = list.new()
+    let tape = option.unwrap(replace(mut s.tape, None))
+    let mut source = seal(take tape, 0, mut s.stats) ?=> |e| Sort(take e)
+    let w = s.layout.window
+    while source.runs > s.config.fan_in limit 64 {
+        source = pass(mut source, s.scratch, s.config, w, mut s.stats) ?=> |e| Sort(take e)
+    }
+    let n = source.runs
+    let mut pos = 0u64
+    let mut m = open_merge(mut source, mut pos, n, w, mut s.stats) ?=> |e| Sort(take e)
+    if pos != source.size {
+        return Error(Sort(Corrupt))
+    }
+    s.stats.passes += 1
+    let mut last = buffer(w) ?=> |e| Sort(take e)
+    let mut seen = 0u64
+    while m.winners[1] < n forever {
+        let h = m.heads[m.winners[1]]
+        let key = head_key(h)
+        let first = seen == 0 || list.compare_bytes(key, last) != Equal
+        if first {
+            list.clear(mut last)
+            list.append(mut last, key)
+            s.stats.groups += 1
+        }
+        visit(mut state, key, list.slice(h.data, h.payload, h.next), first)?
+        seen += 1
+        step(mut m, mut source.file, mut s.stats) ?=> |e| Sort(take e)
+    }
+    if seen != s.stats.rows {
+        return Error(Sort(Corrupt))
+    }
+    Ok(s.stats)
+}
+
+/// Visits records in key order. The first record and every group change have first=true.
+/// Equal keys retain input order. On error the caller keeps the already visited prefix.
+pub fn drain[A, E](
+    take input: Sorter,
+    mut state: A,
+    visit: scoped fn(mut A, Bytes, Bytes, bool) -> Result[(), E] waits,
+) -> Result[Stats, DrainError[E]] waits {
+    finish(
+        take input,
+        mut state,
+        scoped fn(
+            mut acc: A,
+            key: Bytes,
+            value: Bytes,
+            first: bool,
+        ) -> Result[(), DrainError[E]] waits {
+            visit(mut acc, key, value, first) ?=> |e| Visit(take e)
+            Ok(())
+        },
+    )
+}
+
+pub fn drain_u64[A, E](
+    take input: Sorter,
+    mut state: A,
+    visit: scoped fn(mut A, Bytes, u64, bool) -> Result[(), E] waits,
+) -> Result[Stats, DrainError[E]] waits {
+    finish(
+        take input,
+        mut state,
+        scoped fn(
+            mut acc: A,
+            key: Bytes,
+            value: Bytes,
+            first: bool,
+        ) -> Result[(), DrainError[E]] waits {
+            if list.len(value) != 8 {
+                return Error(Sort(WrongWidth))
+            }
+            visit(mut acc, key, list.word_le(value, 0), first) ?=> |e| Visit(take e)
+            Ok(())
+        },
+    )
+}
+
+pub fn drain_pairs[A, E](
+    take input: Sorter,
+    mut state: A,
+    visit: scoped fn(mut A, u64, u64, bool) -> Result[(), E] waits,
+) -> Result[Stats, DrainError[E]] waits {
+    finish(
+        take input,
+        mut state,
+        scoped fn(
+            mut acc: A,
+            key: Bytes,
+            value: Bytes,
+            first: bool,
+        ) -> Result[(), DrainError[E]] waits {
+            if list.len(key) != 8 || list.len(value) != 8 {
+                return Error(Sort(WrongWidth))
+            }
+            visit(mut acc, list.word_be(key, 0), list.word_le(value, 0), first)
+                ?=> |e| Visit(take e)
+            Ok(())
+        },
+    )
+}
