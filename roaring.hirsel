@@ -84,7 +84,7 @@ fn holds(xs: List[u16], x: u16) -> bool noalloc {
     }
     let mut at = 0u64
     let mut left = n
-    while left > 8 {
+    while left > 16 {
         let half = left / 2
         let middle = at + half
         at = if xs[middle] <= x {
@@ -94,8 +94,11 @@ fn holds(xs: List[u16], x: u16) -> bool noalloc {
         }
         left -= half
     }
-    let block: Simd[u16, 8] = list.lanes(xs, order.min(at, n - 8))
-    simd.bitmask(simd.eq(block, simd.splat(x))) != 0
+    // The remaining 8 to 16 values fit in two blocks which may overlap.
+    let first: Simd[u16, 8] = list.lanes(xs, at)
+    let last: Simd[u16, 8] = list.lanes(xs, at + left - 8)
+    let key: Simd[u16, 8] = simd.splat(x)
+    simd.bitmask(simd.eq(first, key) | simd.eq(last, key)) != 0
 }
 
 // Whether the last flip at or below x opens a run.
