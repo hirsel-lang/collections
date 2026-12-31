@@ -124,6 +124,19 @@ bytes. Reads can cross a run boundary or revisit a partial record. File
 byte counts exclude filesystem metadata and device-level amplification.
 In-memory runs return zero for all scratch counters.
 
+Before the last pass, the sorter leaves as many leading runs in place
+as it can and merges adjacent trailing runs. At fan-in 16 with 17 runs,
+it appends the merge of the last two to the same tape. Final delivery
+reads the original first 15 runs followed by that new run. Every byte
+of the tape counts against scratch until delivery ends, including the
+superseded runs. Larger inputs first use complete passes as needed.
+
+For joins, each row can add its payload and an 8-byte header to a replay
+file. If keeping the tape plus all possible replay bytes would exceed
+the peak of a complete pass, the sorter uses that complete pass when
+it fits. Otherwise the partial merge and replay files share the caller's
+limit and each reservation is checked before writing.
+
 ## Sorting runs with shared prefixes
 
 The run index uses two reserved u64 arrays, together 16 bytes per slot.
@@ -133,13 +146,17 @@ and skips rearrangement. Otherwise it takes the middle input key as a
 pivot and compares each key to up to 127 bytes of that pivot. This avoids
 storing the same constant prefix on every record.
 
-The high byte of an abbreviated key orders the position of the first
-difference. Keys below the pivot sort by increasing position. Keys above
-it sort by decreasing position. Keys matching the examined prefix sit
-between those ranges. The following bytes start at that first difference,
-padded with zeros. Keep as many high bits as fit beside the offset, then
-use Hirsel's allocation-free integer `list.sort_ordered`. The unique
-offset preserves insertion order inside ties.
+The highest bits of each abbreviated key order the first difference.
+Keys below the pivot sort by increasing position and keys above it by
+decreasing position. Keys matching the examined prefix sit between those
+ranges. The sorter uses one to eight bits for this position and fills the
+next bits from the differing suffix, padded with zeros.
+
+The low bits preserve insertion order. When all record starts are evenly
+spaced, the sorter stores the row number and recovers the offset by
+multiplying by the spacing. Otherwise it stores the byte offset directly.
+Both encodings fit in the same u64 slot beside the abbreviated key.
+Hirsel's integer `list.sort_ordered` orders the slots without allocating.
 
 An abbreviation can lose information. The sorter compares the original
 keys on a tie unless every key has equal length and its entire remaining
@@ -161,7 +178,10 @@ hirsel build bench --release --frozen -o /tmp/spill-bench
 /tmp/spill-bench pairs 1000000 1048576 8
 /tmp/spill-bench bytes 1000000 1048576 8
 /tmp/spill-bench composite 1000000 8388608 16
+/tmp/spill-bench ids 6291456 503316480 16
 /tmp/spill-bench paths 1000000 8388608 16
+/tmp/spill-bench packed 1048576 4632715 16
+/tmp/spill-bench packed 1048577 4632715 16
 /tmp/spill-bench sqlite 1000000 1048576 8
 hirsel prof run bench --release --frozen --out /tmp/bytes.hprof -- bytes 1000000 1048576 8
 hirsel prof summary /tmp/bytes.hprof --work-units 1000000:row
@@ -178,9 +198,19 @@ matching checksums and group counts before comparing elapsed times.
 A modular inverse predicts each input position in sorted order
 independently of the sorter. `bytes` adds a variable-length suffix.
 `composite` encodes two tagged big-endian integers and a 26-byte payload,
-with half the ordinals in one group. `paths` places all identifiers after
+with half the ordinals in one group. `ids` uses a 14-byte key with two
+tagged identifiers and an 18-byte payload. Its group count is the largest
+power of two at most the row count. The check reverses the input
+permutation using an XOR with the rank shifted right by 16 bits and
+the inverse of 40503 modulo 2³⁰. `paths` places all identifiers after
 the same long path prefix. `sqlite` checks five cycling groups and all
 100 payload bytes against their original input positions.
+
+`packed` uses a 14-byte key and an 18-byte payload. The two examples
+above fit 65,536 framed records per run. Adding one row crosses from
+16 to 17 runs. `packed-ordered` and `packed-equal` use the same widths
+with increasing keys and a single repeated key respectively. All three
+verify every payload, key and group boundary.
 
 The [laws](laws/sort.hirsel) also compare every emitted row with
 `list.sort_stable`, cover empty and binary keys, exact scratch limits,

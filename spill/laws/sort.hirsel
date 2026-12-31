@@ -340,3 +340,123 @@ fn check_budgets(d: Dir) -> Result[(), String] waits {
     assert(seen == 0)
     clean(d)
 }
+
+@test
+fn stable_at_pivot_width_and_tie_boundaries(d: Dir) -> Result[(), String] waits {
+    let resident = Config(memory_bytes: 1048576, scratch_bytes: 0, fan_in: 3)
+    let mixed = same_as_stable(d, resident, [b"ca", b"abcd", b"", b"ab", b"ca", b"aa"])?
+    assert(mixed.groups == 5)
+    let widths: List[u64] = [0, 1, 2, 3, 4, 7, 8, 15, 16, 31, 32, 63, 64, 127, 128, 129]
+    for width in widths {
+        let mut rows: List[Bytes] = []
+        for side in [255u8, 0u8] {
+            for at in 0u64 .. width + 1 {
+                let mut key = list.filled(at, 128u8)
+                list.push(mut key, side)
+                list.fill(mut key, 8, 0u8)
+                list.push(mut rows, clone(key))
+                if at % 3 == 0 {
+                    list.push(mut rows, clone(key))
+                } else {
+                    list.push(mut key, 0u8)
+                    list.push(mut rows, clone(key))
+                    if at % 3 == 1 {
+                        let n = list.len(rows)
+                        list.swap(mut rows, n - 2, n - 1)
+                    } else {
+                        list.push(mut rows, take key)
+                    }
+                }
+            }
+            if side == 255 {
+                list.push(mut rows, list.filled(width, 128u8))
+            }
+        }
+        let in_memory = same_as_stable(d, resident, rows)?
+        assert(in_memory.runs == 0)
+        if width == 129 {
+            let disk = same_as_stable(d, tiny(3), rows)?
+            assert(disk.passes > 1 && disk.groups == in_memory.groups)
+        }
+    }
+    Ok(())
+}
+
+@test
+fn merge_keeps_stable_prefix_with_exact_file_and_memory_limits(d: Dir) -> Result[(), String] waits {
+    isolated(d, check_merge_limits)
+}
+
+fn check_merge_limits(d: Dir) -> Result[(), String] waits {
+    let mut c = tiny(16)
+    let width = result.unwrap(max_record_bytes(c)) + 8
+    assert(width == 85)
+    let cases: List[
+        (u64, u64, u64),
+    ] = [
+        (15, 0, 0),
+        (16, 0, 0),
+        (17, 11, 1),
+        (18, 21, 1),
+        (31, 151, 1),
+        (32, 171, 2),
+        (33, 181, 2),
+        (241, 2391, 15),
+        (242, 2411, 16),
+        (256, 2551, 16),
+        (257, 2722, 18),
+    ]
+    for (runs, rewritten, headers) in cases {
+        let n = 10 * (runs - 1) + 1
+        let mut rows: List[Bytes] = []
+        for i in 0u64 .. n {
+            let mut k = list.filled(width - 16, 170u8)
+            k[width - 17] = if i % 7 == 0 {
+                int.truncate::[u64, u8](i % 59)
+            } else {
+                42u8
+            }
+            list.push(mut rows, take k)
+        }
+        let s = same_as_stable(d, c, rows)?
+        let initial = n * width + runs * 8
+        assert(s.runs == runs && s.bytes_written == initial + rewritten * width + headers * 8)
+        if runs == 257 {
+            assert(s.passes == 3 && s.peak_scratch_bytes == initial + n * width + 17 * 8)
+        } else {
+            assert(
+                s.passes
+                    == if runs <= 16 {
+                        1u64
+                    } else {
+                        2u64
+                    },
+            )
+            assert(s.peak_scratch_bytes == s.bytes_written)
+        }
+    }
+    let count = 577u64
+    c.scratch_bytes = 24 * (count + 37) + 8 * 18
+    let proof = bound bytes 8192 {
+        let mut seen = 0u64
+        let rows = result.unwrap(fill_pairs(d, c, count))
+        let s = result.unwrap(drain_pairs(take rows, mut seen, ignore))
+        assert(s.runs == 17 && s.peak_scratch_bytes == c.scratch_bytes && seen == count)
+    }
+    result.unwrap(proof)
+    let mut seen = 0u64
+    let interrupted = result.unwrap(fill_pairs(d, c, count))
+    let Error(Visit(17)) = drain_pairs(take interrupted, mut seen, stop) else {
+        return Error("did not preserve the visited prefix")
+    }
+    assert(seen == 17)
+    clean(d)?
+    seen = 0
+    c.scratch_bytes -= 1
+    let short = result.unwrap(fill_pairs(d, c, count))
+    let Error(Sort(ScratchLimit)) = drain_pairs(take short, mut seen, ignore) else {
+        return Error("partial merge exceeded the scratch cap")
+    }
+    assert(seen == 0)
+    clean(d)
+}

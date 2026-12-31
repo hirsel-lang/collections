@@ -73,6 +73,7 @@ pub opaque type Sorter {
     ties: List[u64],
     tape: Option[Tape],
     stats: Stats,
+    replay_bound: u64,
     poisoned: bool,
 }
 
@@ -104,6 +105,7 @@ fn open_layout(scratch: Dir, config: Config, l: Layout) -> Result[Sorter, Fault]
             bytes_written: 0,
             peak_scratch_bytes: 0,
         ),
+        replay_bound: 0,
         poisoned: false,
     ))
 }
@@ -152,33 +154,51 @@ fn shared_bytes(pivot: Bytes, key: Bytes, limit: u64) -> u64 noalloc {
     at
 }
 
+fn row_stride(slots: List[u64]) -> u64 noalloc {
+    let stride = slots[1]
+    let mut expected = 0u64
+    for at in slots {
+        if at != expected {
+            return 1
+        }
+        expected += stride
+    }
+    stride
+}
+
+fn compare_rows(data: Bytes, a: u64, b: u64) -> Order noalloc {
+    let n = key_size(data, a)
+    let m = key_size(data, b)
+    if n == 8 && m == 8 {
+        return order.compare(
+            list.word_be::[u64](data, a + 8),
+            list.word_be::[u64](data, b + 8),
+        )
+    }
+    list.compare_bytes(
+        list.slice(data, a + 8, a + 8 + n),
+        list.slice(data, b + 8, b + 8 + m),
+    )
+}
+
 fn sort_run(data: Bytes, mut slots: List[u64], mut ties: List[u64]) {
     let n = list.len(slots)
     if n < 2
         || list.is_sorted_by(
             slots,
             scoped fn(a: u64, b: u64) -> Order {
-                let n = key_size(data, a)
-                let m = key_size(data, b)
-                if n == 8 && m == 8 {
-                    return order.compare(
-                        list.word_be::[u64](data, a + 8),
-                        list.word_be::[u64](data, b + 8),
-                    )
-                }
-                list.compare_bytes(
-                    list.slice(data, a + 8, a + 8 + n),
-                    list.slice(data, b + 8, b + 8 + m),
-                )
+                compare_rows(data, a, b)
             },
         ) {
         return
     }
     let pivot = row_key(data, slots[n / 2])
-    // One byte orders first-difference positions on either side of the pivot.
+    // At most one byte orders first-difference positions on either side of the pivot.
     let width = order.min(list.len(pivot), 127u64)
-    let bits: u64 = int.widen(int.leading_zeros(list.len(data)))
-    let mask = 0xffffffffffffffffu64 >> bits
+    let bucket_bits: u64 = int.widen(64 - int.leading_zeros(2 * width | 1))
+    let stride = row_stride(slots)
+    let tag_bits: u64 = int.widen(int.leading_zeros(slots[n - 1] / stride))
+    let mask = 0xffffffffffffffffu64 >> tag_bits
     let mut complete = true
     for i in 0u64 .. n {
         let key = row_key(data, slots[i])
@@ -189,38 +209,48 @@ fn sort_run(data: Bytes, mut slots: List[u64], mut ties: List[u64]) {
         } else {
             d
         }
-        let tag = (bucket << 56) | (key_prefix(list.slice(key, d, list.len(key))) >> 8)
-        slots[i] = (tag & ~mask) | slots[i]
-        if list.len(key) != list.len(pivot) || list.len(key) - d + 1 > bits / 8 {
+        let tag = (bucket << (64 - bucket_bits))
+            | (key_prefix(list.slice(key, d, list.len(key))) >> bucket_bits)
+        let position = if stride == 1 {
+            slots[i]
+        } else {
+            i
+        }
+        slots[i] = (tag & ~mask) | position
+        if list.len(key) != list.len(pivot) || bucket_bits + (list.len(key) - d) * 8 > tag_bits {
             complete = false
         }
     }
     if !list.is_sorted(slots) {
         list.sort_ordered(mut slots)
     }
-    // With equal lengths and no truncation the offset alone breaks ties stably.
+    // With equal lengths and no truncation the input position alone breaks ties stably.
     if complete {
         for i in 0u64 .. n {
-            slots[i] &= mask
+            slots[i] = (slots[i] & mask) * stride
         }
         return
     }
     let mut lo = 0u64
     while lo < n limit n {
         let tag = slots[lo] & ~mask
-        slots[lo] &= mask
+        slots[lo] = (slots[lo] & mask) * stride
         let mut hi = lo + 1
         while hi < n && slots[hi] & ~mask == tag {
-            slots[hi] &= mask
+            slots[hi] = (slots[hi] & mask) * stride
             hi += 1
         }
-        if hi - lo > 1 {
+        if hi - lo == 2 {
+            if compare_rows(data, slots[lo], slots[lo + 1]) == Greater {
+                list.swap(mut slots, lo, lo + 1)
+            }
+        } else if hi - lo > 2 {
             list.clear(mut ties)
             list.append(mut ties, list.slice(slots, lo, hi))
             list.sort(
                 mut ties,
                 scoped fn(a: u64, b: u64) -> Order {
-                    match list.compare_bytes(row_key(data, a), row_key(data, b)) {
+                    match compare_rows(data, a, b) {
                         Equal => order.compare(a, b),
                         Less => Less,
                         Greater => Greater,
@@ -231,6 +261,14 @@ fn sort_run(data: Bytes, mut slots: List[u64], mut ties: List[u64]) {
         }
         lo = hi
     }
+}
+
+fn sorted_offset(data: Bytes, slots: List[u64], i: u64) -> u64 noalloc {
+    let next = i + 16
+    if next < list.len(slots) {
+        list.prefetch(data, slots[next])
+    }
+    slots[i]
 }
 
 fn flush(mut s: Sorter) -> Result[(), Fault] waits {
@@ -245,9 +283,10 @@ fn flush(mut s: Sorter) -> Result[(), Fault] waits {
         None => new_tape(s.scratch, s.layout.window)?,
     }
     sort_run(s.data, mut s.slots, mut s.ties)
-    start_run(mut t, list.len(s.data), s.config.scratch_bytes)?
-    for start in s.slots {
-        put_record(mut t, list.slice(s.data, start, start + row_width(s.data, start)))?
+    start_run(mut t.writer, list.len(s.data), s.config.scratch_bytes)?
+    for i in 0u64 .. list.len(s.slots) {
+        let start = sorted_offset(s.data, s.slots, i)
+        put_record(mut t.writer, list.slice(s.data, start, start + row_width(s.data, start)))?
     }
     s.stats.runs += 1
     s.tape = Some(take t)
@@ -309,7 +348,8 @@ fn finish[A, E](
     if option.is_none(s.tape) {
         sort_run(s.data, mut s.slots, mut s.ties)
         let mut last = 0u64
-        for at in s.slots {
+        for i in 0u64 .. list.len(s.slots) {
+            let at = sorted_offset(s.data, s.slots, i)
             let key = row_key(s.data, at)
             let first = s.stats.groups == 0
                 || list.compare_bytes(key, row_key(s.data, last)) != Equal
@@ -326,11 +366,9 @@ fn finish[A, E](
     s.ties = list.new()
     s.data = list.new()
     let tape = option.unwrap(replace(mut s.tape, None))
-    let mut source = seal(take tape, 0, mut s.stats) ?=> |e| Sort(take e)
     let w = s.layout.window
-    while source.runs > s.config.fan_in limit 64 {
-        source = pass(mut source, s.scratch, s.config, w, mut s.stats) ?=> |e| Sort(take e)
-    }
+    let mut source = prepare(take tape, s.scratch, s.config, w, s.replay_bound, mut s.stats)
+        ?=> |e| Sort(take e)
     let n = source.runs
     let mut pos = 0u64
     let mut m = open_merge(mut source, mut pos, n, w, mut s.stats) ?=> |e| Sort(take e)

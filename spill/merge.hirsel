@@ -9,10 +9,10 @@ type Head {
     second: u64,
 }
 
-fn head(window: u64, base: u64) -> Result[Head, Fault] {
+fn head(window: u64) -> Result[Head, Fault] {
     Ok(Head(
         data: buffer(window)?,
-        base: base,
+        base: 0,
         at: 0,
         payload: 0,
         next: 0,
@@ -136,6 +136,37 @@ fn play(mut m: Merge, i: u64) {
     m.winners[i] = winner(m.heads, first, second)
 }
 
+fn read_run(
+    mut source: Source,
+    mut pos: u64,
+    mut h: Head,
+    mut stats: Stats,
+) -> Result[(), Fault] waits {
+    if pos == source.prefix_end {
+        pos = source.suffix_at
+    }
+    let end = if pos < source.prefix_end {
+        source.prefix_end
+    } else {
+        source.size
+    }
+    if end - pos < 8 {
+        return Error(Corrupt)
+    }
+    h.base = pos
+    h.at = 0
+    list.clear(mut h.data)
+    require(mut h, mut source.file, 8, mut stats.bytes_read)?
+    let length: u64 = list.word_le(h.data, 0)
+    if length > end - pos - 8 || length < 8 {
+        return Error(Corrupt)
+    }
+    h.at = 8
+    pos += 8 + length
+    h.end = pos
+    Ok(())
+}
+
 fn open_merge(
     mut source: Source,
     mut pos: u64,
@@ -148,18 +179,8 @@ fn open_merge(
     list.try_reserve(mut m.winners, n * 2) ?=> |c| Allocation(c)
     list.fill(mut m.winners, n, 0u64)
     for i in 0u64 .. n {
-        if source.size - pos < 8 {
-            return Error(Corrupt)
-        }
-        let mut h = head(window, pos)?
-        require(mut h, mut source.file, 8, mut stats.bytes_read)?
-        let length: u64 = list.word_le(h.data, 0)
-        if length > source.size - pos - 8 {
-            return Error(Corrupt)
-        }
-        h.at = 8
-        pos += 8 + length
-        h.end = pos
+        let mut h = head(window)?
+        read_run(mut source, mut pos, mut h, mut stats)?
         load_head(mut h, mut source.file, mut stats.bytes_read)?
         list.push(mut m.heads, take h)
         list.push(mut m.winners, i)
@@ -191,19 +212,21 @@ fn step(mut m: Merge, mut f: HostFile, mut stats: Stats) -> Result[(), Fault] wa
 
 fn pass(
     mut source: Source,
-    scratch: Dir,
-    config: Config,
+    mut out: Writer,
+    start: u64,
+    runs: u64,
+    ceiling: u64,
+    fan: u64,
     window: u64,
     mut stats: Stats,
-) -> Result[Source, Fault] waits {
-    let mut out = new_tape(scratch, window)?
-    let mut pos = 0u64
-    let mut left = source.runs
-    while left != 0 limit source.runs {
-        let n = order.min(left, config.fan_in)
+) -> Result[(), Fault] waits {
+    let mut pos = start
+    let mut left = runs
+    while left != 0 limit runs {
+        let n = order.min(left, fan)
         let from = pos
         let mut m = open_merge(mut source, mut pos, n, window, mut stats)?
-        start_run(mut out, pos - from - n * 8, config.scratch_bytes - source.size)?
+        start_run(mut out, pos - from - n * 8, ceiling)?
         while m.winners[1] < n forever {
             let h = m.heads[m.winners[1]]
             put_record(mut out, list.slice(h.data, h.at, h.next))?
@@ -214,6 +237,83 @@ fn pass(
     if pos != source.size {
         return Error(Corrupt)
     }
+    send(mut out)?
     stats.passes += 1
-    seal(take out, source.size, mut stats)
+    Ok(())
+}
+
+fn retained(runs: u64, fan: u64) -> u64 {
+    if runs <= fan || runs > fan * fan {
+        return 0
+    }
+    let excess = runs - fan
+    let groups = 1 + (excess - 1) / (fan - 1)
+    fan - groups
+}
+
+fn compact_for_replay(source: Source, pos: u64, spare: u64, fan: u64, replay_bound: u64) -> bool {
+    let full_runs = 1 + (source.runs - 1) / fan
+    let compact = source.size - 8 * (source.runs - full_runs)
+    if spare < compact {
+        return false
+    }
+    let appended = source.size - pos - 8 * (source.runs - fan)
+    compact - appended < replay_bound
+}
+
+fn prepare(
+    take initial: Tape,
+    scratch: Dir,
+    config: Config,
+    window: u64,
+    replay_bound: u64,
+    mut stats: Stats,
+) -> Result[Source, Fault] waits {
+    let mut current = take initial
+    let fan = config.fan_in
+    for _ in 0u64 .. 64 {
+        let (take input, take writer) = split_tape(take current)?
+        let mut source = take input
+        let mut out = take writer
+        let runs = source.runs
+        if runs <= fan {
+            seal(take out, mut stats)?
+            return Ok(take source)
+        }
+        let keep = retained(runs, fan)
+        let spare = config.scratch_bytes - source.size
+        if keep != 0 {
+            let mut pos = 0u64
+            let mut h = head(8)?
+            for _ in 0u64 .. keep {
+                read_run(mut source, mut pos, mut h, mut stats)?
+            }
+            if source.size - pos < 16 * (runs - keep) {
+                return Error(Corrupt)
+            }
+            if replay_bound == 0 || !compact_for_replay(source, pos, spare, fan, replay_bound) {
+                pass(
+                    mut source,
+                    mut out,
+                    pos,
+                    runs - keep,
+                    config.scratch_bytes,
+                    fan,
+                    window,
+                    mut stats,
+                )?
+                source.prefix_end = pos
+                source.size = out.size
+                source.runs = fan
+                seal(take out, mut stats)?
+                return Ok(take source)
+            }
+        }
+        seal(take out, mut stats)?
+        current = new_tape(scratch, window)?
+        pass(mut source, mut current.writer, 0, runs, spare, fan, window, mut stats)?
+        let live = source.size + current.writer.size
+        stats.peak_scratch_bytes = order.max(stats.peak_scratch_bytes, live)
+    }
+    Error(Corrupt)
 }

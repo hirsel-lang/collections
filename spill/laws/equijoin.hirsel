@@ -237,3 +237,65 @@ fn check_join_scratch(d: Dir) -> Result[(), String] waits {
 fn scratch_covers_sort_and_both_replays_and_cleans_up_on_error(d: Dir) -> Result[(), String] waits {
     isolated(d, check_join_scratch)
 }
+
+@test
+fn merge_leaves_room_for_both_replays(d: Dir) -> Result[(), String] waits {
+    isolated(d, check_merge_replay)
+}
+
+fn check_merge_replay(d: Dir) -> Result[(), String] waits {
+    let mut c = tiny(3)
+    let initial = 98u64 * 17 + 4 * 8
+    let compact = 98u64 * 17 + 2 * 8
+    for limit in [c.scratch_bytes, initial + compact] {
+        c.scratch_bytes = limit
+        let mut state = Pairs(seen: 0, width: 49, stop: 2402)
+        let j = result.unwrap(hot_join(d, c, 49, 49, 2401))
+        let s = result.unwrap(drain_join(take j, mut state, hot_expected))
+        assert(state.seen == 2401 && s.matches == 2401 && s.sort.runs == 4)
+        assert(s.replay_bytes_written == 98 * 16 && s.peak_scratch_bytes == initial + compact)
+    }
+    c.scratch_bytes = initial + compact - 1
+    let j = result.unwrap(hot_join(d, c, 49, 49, 2401))
+    let mut state = Pairs(seen: 0, width: 49, stop: 2402)
+    let Error(Sort(ScratchLimit)) = drain_join(take j, mut state, hot_expected) else {
+        return Error("did not count both replay files with the retained tape")
+    }
+    assert(state.seen == 0)
+    clean(d)?
+    let retained = 50u64 * 48 + 4 * 8 + 18 * 48 + 8
+    for limit in [tiny(3).scratch_bytes, retained + 800, retained + 799] {
+        c.scratch_bytes = limit
+        let mut join = result.unwrap(open_join(d, c, 625))
+        let key = list.filled(31, 170u8)
+        let mut row = list.filled(8, 0u8)
+        for i in 0u64 .. 25 {
+            list.set_word_le(mut row, 0, i)
+            push_left(mut join, key, row) ?=> |_| "left"
+            push_right(mut join, key, row) ?=> |_| "right"
+        }
+        let mut pairs = Pairs(seen: 0, width: 25, stop: 626)
+        let outcome = drain_join(
+            take join,
+            mut pairs,
+            scoped fn(mut p: Pairs, k: Bytes, a: Bytes, b: Bytes) -> Result[(), u64] waits {
+                assert(k == key)
+                hot_expected(mut p, b"", a, b)
+            },
+        )
+        if limit < retained + 800 {
+            let Error(Sort(ScratchLimit)) = outcome else {
+                return Error("exceeded retained tape and replay budget")
+            }
+            assert(pairs.seen == 0)
+        } else {
+            let stats = result.unwrap(take outcome)
+            assert(
+                pairs.seen == 625 && stats.sort.runs == 4 && stats.sort.bytes_written == retained,
+            )
+            assert(stats.replay_bytes_written == 800 && stats.peak_scratch_bytes == retained + 800)
+        }
+        clean(d)?
+    }
+    Ok(())
+}

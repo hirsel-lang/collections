@@ -18,7 +18,7 @@ fn expect(mut v: Verify, key: u64, data: u64, first: bool) -> Result[(), String]
     v.first = v.position >= v.n
     if v.first {
         v.key += 1
-        v.position = v.key * 30599 % v.keys
+        v.position = ((v.key ^ (v.key >> 16)) * 577206151) % v.keys
     }
     Ok(())
 }
@@ -62,6 +62,25 @@ fn expect_composite(
     expect(mut v, v.key, list.word_le(value, 9), first)
 }
 
+fn expect_packed(mut v: Verify, key: Bytes, value: Bytes, first: bool) -> Result[(), String] waits {
+    if list.len(key) != 14
+        || key[0] != 1
+        || list.word_be::[u64](key, 1) != v.key
+        || key[9] != 1
+        || list.word_be::[u32](key, 10) != int.truncate::[u64, u32](v.key)
+        || list.len(value) != 18
+        || value[0] != 1
+        || value[9] != 1
+        || list.word_le::[u64](value, 10) != v.position + 17 {
+        return Error("unexpected packed key or payload")
+    }
+    expect(mut v, v.key, list.word_le(value, 1), first)?
+    if v.keys == v.n {
+        v.position = v.key
+    }
+    Ok(())
+}
+
 fn expect_path(mut v: Verify, key: Bytes, value: u64, first: bool) -> Result[(), String] waits {
     let prefix = b"https://example.test/objects/"
     let n = list.len(prefix)
@@ -71,6 +90,23 @@ fn expect_path(mut v: Verify, key: Bytes, value: u64, first: bool) -> Result[(),
         return Error("unexpected path")
     }
     expect(mut v, v.key, value, first)
+}
+
+fn expect_ids(mut v: Verify, key: Bytes, value: Bytes, first: bool) -> Result[(), String] waits {
+    let rank = v.key
+    let id = 0xc000000000000000 + rank * (0x4000000000000000 / v.keys)
+    if list.len(key) != 14
+        || key[0] != 0
+        || list.word_be::[u64](key, 1) != id
+        || key[9] != 0
+        || list.word_be::[u32](key, 10) != int.truncate::[u64, u32](rank * 65599)
+        || list.len(value) != 18
+        || value[0] != 1
+        || value[9] != 1
+        || list.word_le::[u64](value, 10) != v.position + 17 {
+        return Error("unexpected identifier or measure")
+    }
+    expect(mut v, rank, list.word_le(value, 1), first)
 }
 
 fn expect_blob(mut v: Verify, key: Bytes, data: Bytes, first: bool) -> Result[(), String] waits {
@@ -130,8 +166,13 @@ pub fn main(argv: Args, clock: Clock, d: Dir, out: Stdout) -> Result[(), String]
     if n < 5 || n > 1000000000 {
         return Error("rows must be in 5..1000000000")
     }
+    let max_keys = if mode == "ids" {
+        n
+    } else {
+        65536u64
+    }
     let mut keys = 1u64
-    while keys <= n / 2 && keys < 65536 limit 17 {
+    while keys <= n / 2 && keys < max_keys limit 30 {
         keys *= 2
     }
     let mut v = Verify(n: n, keys: keys, key: 0, first: true, position: 0, seen: 0, digest: 0)
@@ -176,6 +217,31 @@ pub fn main(argv: Args, clock: Clock, d: Dir, out: Stdout) -> Result[(), String]
             }
             spill.drain(take w, mut v, expect_composite)
         },
+        "packed" | "packed-ordered" | "packed-equal" => {
+            let ordered = mode == "packed-ordered"
+            if ordered {
+                v.keys = n
+            } else if mode == "packed-equal" {
+                v.keys = 1
+            } else {
+                v.keys = keys / 2
+            }
+            let mut k: Bytes = list.filled(14, 1u8)
+            let mut b: Bytes = list.filled(18, 1u8)
+            for i in 0u64 .. n {
+                let key = if ordered {
+                    i
+                } else {
+                    (40503 * i) % v.keys
+                }
+                list.set_word_be(mut k, 1, key)
+                list.set_word_be(mut k, 10, int.truncate::[u64, u32](key))
+                list.set_word_le(mut b, 1, i)
+                list.set_word_le(mut b, 10, i + 17)
+                spill.push(mut w, k, b) ?=> |_| "packed push failed"
+            }
+            spill.drain(take w, mut v, expect_packed)
+        },
         "paths" => {
             let mut k: Bytes = b"https://example.test/objects/"
             let at = list.len(k)
@@ -185,6 +251,23 @@ pub fn main(argv: Args, clock: Clock, d: Dir, out: Stdout) -> Result[(), String]
                 spill.push_u64(mut w, k, i) ?=> |_| "path push failed"
             }
             spill.drain_u64(take w, mut v, expect_path)
+        },
+        "ids" => {
+            let stride = 0x4000000000000000 / keys
+            let mut k: Bytes = list.filled(14, 0u8)
+            let mut b: Bytes = list.filled(18, 0u8)
+            b[0] = 1
+            b[9] = 1
+            for i in 0u64 .. n {
+                let mixed = (i * 40503) % keys
+                let rank = mixed ^ (mixed >> 16)
+                list.set_word_be(mut k, 1, 0xc000000000000000 + rank * stride)
+                list.set_word_be(mut k, 10, int.truncate::[u64, u32](rank * 65599))
+                list.set_word_le(mut b, 1, i)
+                list.set_word_le(mut b, 10, i + 17)
+                spill.push(mut w, k, b) ?=> |_| "identifier push failed"
+            }
+            spill.drain(take w, mut v, expect_ids)
         },
         "sqlite" => {
             v.keys = 5
@@ -203,7 +286,7 @@ pub fn main(argv: Args, clock: Clock, d: Dir, out: Stdout) -> Result[(), String]
             spill.drain(take w, mut v, expect_blob)
         },
         _ => return Error(
-            "usage: pairs|bytes|composite|paths|sqlite|join|join-hot [scale] [memory_bytes] [fan_in]",
+            "usage: pairs|bytes|composite|ids|packed|packed-ordered|packed-equal|paths|sqlite|join|join-hot [scale] [memory_bytes] [fan_in]",
         ),
     }
     let s = stats
