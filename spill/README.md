@@ -16,7 +16,7 @@ fn add(mut total: u64, _key: u64, value: u64, first: bool) -> Result[(), String]
     Ok(())
 }
 
-fn sum_first_per_key(d: Dir) -> Result[u64, String] waits {
+fn sum_first_per_key(d: Dir) -> Result[u64, String] {
     let mut sorter = spill.open(d, spill.config()) ?=> |_| "cannot open"
     spill.push_pair(mut sorter, 3, 10) ?=> |_| "push failed"
     spill.push_pair(mut sorter, 2, 20) ?=> |_| "push failed"
