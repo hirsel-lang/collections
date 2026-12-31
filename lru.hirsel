@@ -60,7 +60,7 @@ fn attach_front[K: key + shareable, V](mut c: Lru[K, V], slot: u64) noalloc {
 
 /// Promotes a live slot to the MRU front in O(1) without moving keys or values.
 fn promote_slot[K: key + shareable, V](mut c: Lru[K, V], slot: u64) noalloc {
-    if slot != c.slots[0].next {
+    if c.slots[slot].prev != 0 {
         detach(mut c, slot)
         attach_front(mut c, slot)
     }
