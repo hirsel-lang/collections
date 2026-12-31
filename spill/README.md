@@ -158,20 +158,26 @@ multiplying by the spacing. Otherwise it stores the byte offset directly.
 Both encodings fit in the same u64 slot beside the abbreviated key.
 Hirsel's integer `list.sort_ordered` orders the slots without allocating.
 
-An abbreviation can lose information. When 64 or more records tie, their
-common prefix may hide the bytes that distinguish them. The sorter uses
-the second array to abbreviate this group once more around its own middle
-key. Offsets within the tie are still in input order. They can be unevenly
-spaced, so this pass always uses byte offsets. It needs no extra workspace.
+An abbreviation can lose information. For a tie of at least 64 records
+the sorter reuses the second array to abbreviate around a local middle
+key. Offsets in a tie are still in input order but may be uneven, so
+local passes use byte offsets. A complete position bucket proves how
+many bytes match the pivot. The next pass can skip those bytes. It
+counts no suffix bits toward this prefix because padding and actual
+zero bytes can look alike. A truncated bucket proves no new bytes.
 
-The sorter resolves remaining ties by comparing the original keys and
-then their input offsets. It skips this work when every key in the pass
-has equal length and its entire remaining suffix fits. The second pass
-never recurses, even if all the keys are identical. Across sorted runs
-each merge head caches the first sixteen bytes, checks the length of
-shorter keys, then compares any remaining bytes directly. These abbreviated
-keys exist only in the working index. The run format retains the original
-records.
+Each local pass copies its tagged records back before reusing the same
+scratch for a subgroup. Another pivot requires at least 32 remaining
+records and either a smaller group or a longer proven prefix. After
+five local passes, or when no progress is possible, the sorter compares
+the original keys and breaks ties by input offset. It skips comparisons
+if the keys have equal lengths and their remaining suffixes fit in full.
+The depth bound keeps worst-case comparison work in O(n log n).
+
+Across sorted runs each merge head caches the first sixteen bytes, checks
+the length of shorter keys, then compares any remaining bytes directly.
+Abbreviated keys exist only in the working index. The run format retains
+the original records.
 
 PostgreSQL's [sort support](https://github.com/postgres/postgres/blob/f8554dee417ffc4540c94cf357f7bf7d4b6e5d80/src/include/utils/sortsupport.h#L109-L148)
 is a reference for resolving inconclusive abbreviations with a full
@@ -190,6 +196,8 @@ hirsel build bench --release --frozen -o /tmp/spill-bench
 /tmp/spill-bench paths 1000000 8388608 16
 /tmp/spill-bench prefixes 262144 33554432 16
 /tmp/spill-bench prefixes 262144 1048576 16
+/tmp/spill-bench nested 1048576 201326592 16
+/tmp/spill-bench nested 1048576 8388608 16
 /tmp/spill-bench packed 1048576 4632715 16
 /tmp/spill-bench packed 1048577 4632715 16
 /tmp/spill-bench sqlite 1000000 1048576 8
@@ -204,9 +212,9 @@ prints one JSON object per run. Elapsed time includes generation, sort,
 I/O and validation. Compare `1048576` and `268435456` workspace bytes at
 one million rows to exercise spilling and in-memory delivery. Confirm
 matching checksums and group counts before comparing elapsed times.
-`pairs`, `bytes`, `composite`, `paths` and `prefixes` use the same permuted
-ordinals. A modular inverse predicts each input position in sorted order
-independently of the sorter. `bytes` adds a variable-length suffix.
+`pairs`, `bytes`, `composite`, `paths`, `prefixes` and `nested` use the same
+permuted ordinals. A modular inverse predicts each input position in
+sorted order independently of the sorter. `bytes` adds a variable-length suffix.
 `composite` encodes two tagged big-endian integers and a 26-byte payload,
 with half the ordinals in one group. `ids` uses a 14-byte key with two
 tagged identifiers and an 18-byte payload. Its group count is the largest
@@ -215,7 +223,10 @@ permutation using an XOR with the rank shifted right by 16 bits and
 the inverse of 40503 modulo 2³⁰. `paths` places all identifiers after
 the same long path prefix. `prefixes` puts a leading partition byte before
 a shared 22-byte path, a big-endian identifier and up to 15 zero bytes.
-The benchmark verifies every key, duplicate position and group boundary.
+`nested` interleaves three partition bytes with distinct shared paths
+before the identifier and zero suffix. A pivot in one partition can
+leave a whole subtree tied in another. The benchmark verifies every key,
+duplicate position and group boundary.
 `sqlite` checks five cycling groups and all
 100 payload bytes against their original input positions.
 

@@ -98,6 +98,31 @@ fn expect_prefixes(mut v: Verify, key: Bytes, value: u64, first: bool) -> Result
     expect(mut v, v.key, value, first)
 }
 
+fn expect_nested(mut v: Verify, key: Bytes, value: u64, first: bool) -> Result[(), String] {
+    let a = b"/objects/by-timestamp/"
+    let b = b"/sources/by-key/"
+    let c = b"/events/by-id/"
+    let second = 1 + list.len(a)
+    let third = second + 1 + list.len(b)
+    let at = third + 1 + list.len(c)
+    if list.len(key) != at + 8 + v.key % 16
+        || key[0] != int.truncate::[u64, u8](v.key >> 12)
+        || list.slice(key, 1, second) != a
+        || key[second] != int.truncate::[u64, u8]((v.key >> 8) & 15)
+        || list.slice(key, second + 1, third) != b
+        || key[third] != int.truncate::[u64, u8]((v.key >> 4) & 15)
+        || list.slice(key, third + 1, at) != c
+        || list.word_be::[u64](key, at) != v.key {
+        return Error("unexpected nested key")
+    }
+    for i in at + 8 .. list.len(key) {
+        if key[i] != 0 {
+            return Error("unexpected nested suffix")
+        }
+    }
+    expect(mut v, v.key, value, first)
+}
+
 fn expect_path(mut v: Verify, key: Bytes, value: u64, first: bool) -> Result[(), String] {
     let prefix = b"https://example.test/objects/"
     let n = list.len(prefix)
@@ -272,6 +297,23 @@ pub fn main(argv: Args, clock: Clock, d: Dir, out: Stdout) -> Result[(), String]
             }
             spill.drain_u64(take w, mut v, expect_prefixes)
         },
+        "nested" => {
+            let mut k: Bytes = list.with_capacity(80)
+            for i in 0u64 .. n {
+                let key = (40503 * i) % keys
+                list.clear(mut k)
+                list.push(mut k, int.truncate::[u64, u8](key >> 12))
+                list.append(mut k, b"/objects/by-timestamp/")
+                list.push(mut k, int.truncate::[u64, u8]((key >> 8) & 15))
+                list.append(mut k, b"/sources/by-key/")
+                list.push(mut k, int.truncate::[u64, u8]((key >> 4) & 15))
+                list.append(mut k, b"/events/by-id/")
+                list.put_word_be(mut k, key)
+                list.fill(mut k, key % 16, 0u8)
+                spill.push_u64(mut w, k, i) ?=> |_| "nested push failed"
+            }
+            spill.drain_u64(take w, mut v, expect_nested)
+        },
         "paths" => {
             let mut k: Bytes = b"https://example.test/objects/"
             let at = list.len(k)
@@ -316,7 +358,7 @@ pub fn main(argv: Args, clock: Clock, d: Dir, out: Stdout) -> Result[(), String]
             spill.drain(take w, mut v, expect_blob)
         },
         _ => return Error(
-            "usage: pairs|bytes|composite|ids|packed|packed-ordered|packed-equal|paths|prefixes|sqlite|join|join-hot [scale] [memory_bytes] [fan_in]",
+            "usage: pairs|bytes|composite|ids|packed|packed-ordered|packed-equal|paths|prefixes|nested|sqlite|join|join-hot [scale] [memory_bytes] [fan_in]",
         ),
     }
     let s = stats

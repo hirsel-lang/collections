@@ -138,9 +138,9 @@ fn row_value(raw: Bytes, at: u64) -> View[Bytes] in raw noalloc {
     list.slice(raw, at + 8 + key_size(raw, at), at + row_width(raw, at))
 }
 
-fn shared_bytes(pivot: Bytes, key: Bytes, limit: u64) -> u64 noalloc {
+fn shared_bytes(pivot: Bytes, key: Bytes, start: u64, limit: u64) -> u64 noalloc {
     let end = order.min(list.len(key), limit)
-    let mut at = 0u64
+    let mut at = start
     while end - at >= 8 {
         let diff: u64 = list.word_le(pivot, at) ^ list.word_le(key, at)
         if diff != 0 {
@@ -184,23 +184,28 @@ fn compare_rows(data: Bytes, a: u64, b: u64) -> Order noalloc {
 // A stride greater than one is valid only on the complete, evenly spaced
 // input. With irregular offsets, including a stable tie from an earlier
 // pass, the last slot is the largest byte position.
-fn abbreviate(data: Bytes, mut slots: List[u64], stride: u64) -> (u64, bool) {
+fn abbreviate(data: Bytes, mut slots: List[u64], stride: u64, start: u64) -> (u64, bool, u64) {
     let n = list.len(slots)
     let tag_bits: u64 = int.widen(int.leading_zeros(slots[n - 1] / stride))
     let mask = 0xffffffffffffffffu64 >> tag_bits
     let pivot = row_key(data, slots[n / 2])
     // At most one byte orders first-difference positions on either side of the pivot.
-    let width = order.min(list.len(pivot), 127u64)
+    let stop = order.min(list.len(pivot), start + 127)
+    let width = stop - start
     let bucket_bits: u64 = int.widen(64 - int.leading_zeros(2 * width | 1))
     let mut complete = true
     for i in 0u64 .. n {
+        if start != 0 && i + 16 < n {
+            list.prefetch(data, slots[i + 16])
+        }
         let key = row_key(data, slots[i])
-        let d = shared_bytes(pivot, key, width)
+        let d = shared_bytes(pivot, key, start, stop)
         // Below the pivot a later difference means a larger key. Above it the order reverses.
-        let bucket = if d < width && d < list.len(key) && key[d] > pivot[d] {
-            2 * width - d
+        let offset = d - start
+        let bucket = if d < stop && d < list.len(key) && key[d] > pivot[d] {
+            2 * width - offset
         } else {
-            d
+            offset
         }
         let tag = (bucket << (64 - bucket_bits))
             | (key_prefix(list.slice(key, d, list.len(key))) >> bucket_bits)
@@ -217,7 +222,19 @@ fn abbreviate(data: Bytes, mut slots: List[u64], stride: u64) -> (u64, bool) {
     if !list.is_sorted(slots) {
         list.sort_ordered(mut slots)
     }
-    (mask, complete)
+    (mask, complete, width)
+}
+
+// Only a complete bucket proves a common prefix. Suffix bits can include
+// padding that looks like real zero bytes, so never count them here.
+fn known_prefix(tag: u64, mask: u64, width: u64) -> u64 noalloc {
+    let bucket_bits: u64 = int.widen(64 - int.leading_zeros(2 * width | 1))
+    let shift = 64 - bucket_bits
+    if mask >> shift != 0 {
+        return 0
+    }
+    let bucket = tag >> shift
+    order.min(bucket, 2 * width - bucket)
 }
 
 fn compare_ties(data: Bytes, mut slots: List[u64], mut ties: List[u64], lo: u64, hi: u64) {
@@ -248,7 +265,7 @@ fn sort_run(data: Bytes, mut slots: List[u64], mut ties: List[u64]) {
         return
     }
     let stride = row_stride(slots)
-    let (mask, complete) = abbreviate(data, mut slots, stride)
+    let (mask, complete, width) = abbreviate(data, mut slots, stride, 0)
     // With equal lengths and no truncation the input position alone breaks ties stably.
     if complete {
         for i in 0u64 .. n {
@@ -270,7 +287,7 @@ fn sort_run(data: Bytes, mut slots: List[u64], mut ties: List[u64]) {
                 list.swap(mut slots, lo, lo + 1)
             }
         } else if hi - lo >= 64 {
-            refine_tie(data, mut slots, mut ties, lo, hi)
+            refine_tie(data, mut slots, mut ties, lo, hi, known_prefix(tag, mask, width), 5)
         } else if hi - lo > 2 {
             compare_ties(data, mut slots, mut ties, lo, hi)
         }
@@ -278,12 +295,21 @@ fn sort_run(data: Bytes, mut slots: List[u64], mut ties: List[u64]) {
     }
 }
 
-// One more pivot can look past the prefix shared by a large tie. Every
-// subgroup keeps its original offsets and falls back to full comparisons.
-fn refine_tie(data: Bytes, mut slots: List[u64], mut ties: List[u64], start: u64, end: u64) {
+// Ties arrive in input order. Copy the tagged group back to slots before
+// descending so all levels can reuse the same scratch. Each additional
+// pass must narrow the group or advance the proven prefix.
+fn refine_tie(
+    data: Bytes,
+    mut slots: List[u64],
+    mut ties: List[u64],
+    start: u64,
+    end: u64,
+    prefix: u64,
+    depth: u64,
+) {
     list.clear(mut ties)
     list.append(mut ties, list.slice(slots, start, end))
-    let (mask, complete) = abbreviate(data, mut ties, 1)
+    let (mask, complete, width) = abbreviate(data, mut ties, 1, prefix)
     list.copy_from_slice(mut slots, start, ties)
     let mut lo = start
     while lo < end limit end - start {
@@ -295,7 +321,12 @@ fn refine_tie(data: Bytes, mut slots: List[u64], mut ties: List[u64], start: u64
             hi += 1
         }
         if !complete && hi - lo > 1 {
-            compare_ties(data, mut slots, mut ties, lo, hi)
+            let next = prefix + known_prefix(tag, mask, width)
+            if hi - lo >= 32 && depth > 1 && (hi - lo < end - start || next > prefix) {
+                refine_tie(data, mut slots, mut ties, lo, hi, next, depth - 1)
+            } else {
+                compare_ties(data, mut slots, mut ties, lo, hi)
+            }
         }
         lo = hi
     }

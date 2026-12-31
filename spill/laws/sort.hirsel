@@ -507,3 +507,38 @@ fn check_merge_limits(d: Dir) -> Result[(), String] {
     assert(seen == 0)
     clean(d)
 }
+
+@test
+fn stable_inside_nested_and_exhausted_ties(d: Dir) -> Result[(), String] {
+    let resident = Config(memory_bytes: 8388608, scratch_bytes: 0, fan_in: 3)
+    let disk = Config(memory_bytes: 524288, scratch_bytes: 16777216, fan_in: 3)
+    let tails: List[Bytes] = [b"", [0], [0, 0], [0, 1], [128], [255]]
+    // A partial position bucket cannot justify skipping even one byte.
+    assert(known_prefix(0x5400000000000000, 0x01ffffffffffffff, 127) == 0)
+    // The last prefix exceeds six full 127-byte windows.
+    for prefix in [0u64, 129u64, 765u64] {
+        let mut rows: List[Bytes] = []
+        let n = if prefix == 765 {
+            2048u64
+        } else {
+            8192u64
+        }
+        for i in 0u64 .. n {
+            let rank = (40503 * i) % 2048
+            let mut key = list.filled(prefix, 0u8)
+            for bit in 0u64 .. 11 {
+                list.push(mut key, int.truncate::[u64, u8]((rank >> (10 - bit)) & 1))
+                list.fill(mut key, 8, 255u8)
+            }
+            if prefix > 0 {
+                list.append(mut key, tails[(rank + i / 4096) % list.len(tails)])
+            }
+            list.push(mut rows, take key)
+        }
+        let inner = same_as_stable(d, resident, rows)?
+        let outer = same_as_stable(d, disk, rows)?
+        assert(inner.runs == 0 && outer.passes > 1)
+        assert(inner.groups == outer.groups)
+    }
+    Ok(())
+}
