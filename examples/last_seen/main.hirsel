@@ -9,7 +9,7 @@ fn active(users: collections.packed.Packed[u64], now: u64) -> u64 noalloc {
     count
 }
 
-pub fn main(argv: Args, out: Stdout) -> Result[(), String] waits {
+pub fn main(argv: Args, out: Stdout) -> Result[(), String] {
     let mut users: collections.packed.Packed[u64] = collections.packed.new()
     let mut now = 0u64
     let mut i = 0u64

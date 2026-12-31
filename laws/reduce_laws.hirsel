@@ -31,7 +31,7 @@ fn collect(
     mode: u64,
     mut starts: u64,
     mut merges: u64,
-) -> Result[Bytes, reduce.Fault[u64]] waits {
+) -> Result[Bytes, reduce.Fault[u64]] {
     reduce.partition(
         n,
         p,
@@ -60,7 +60,7 @@ fn collect(
                 Error((cap, _)) => Error(cap),
             }
         },
-        fn(take h: Task[Piece]) -> Result[Piece, JoinError] waits {
+        fn(take h: Task[Piece]) -> Result[Piece, JoinError] {
             task.join(take h)
         },
         scoped fn(mut a: Bytes, take b: Bytes) {
@@ -71,7 +71,7 @@ fn collect(
 }
 
 @test
-fn ordered_ranges_and_cleanup(tasks: Tasks, pool: Cores) -> Result[(), String] waits {
+fn ordered_ranges_and_cleanup(tasks: Tasks, pool: Cores) -> Result[(), String] {
     let source = shared.new(b"abcdghijjklmnop")
     let available = cores.available(pool)
     assert(available >= 3)
@@ -122,7 +122,7 @@ fn ordered_ranges_and_cleanup(tasks: Tasks, pool: Cores) -> Result[(), String] w
 fn handle_refusal_precedes_start_and_later_refusal_reclaims_helpers(
     tasks: Tasks,
     pool: Cores,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let before = cores.available(pool)
     let source = shared.new(list.filled(4096, 0u8))
     let mut starts = 0u64

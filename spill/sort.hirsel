@@ -271,7 +271,7 @@ fn sorted_offset(data: Bytes, slots: List[u64], i: u64) -> u64 noalloc {
     slots[i]
 }
 
-fn flush(mut s: Sorter) -> Result[(), Fault] waits {
+fn flush(mut s: Sorter) -> Result[(), Fault] {
     if list.is_empty(s.slots) {
         return Ok(())
     }
@@ -295,7 +295,7 @@ fn flush(mut s: Sorter) -> Result[(), Fault] waits {
     Ok(())
 }
 
-fn begin(mut s: Sorter, k: u64, v: u64) -> Result[(), Fault] waits {
+fn begin(mut s: Sorter, k: u64, v: u64) -> Result[(), Fault] {
     if s.poisoned {
         return Error(Poisoned)
     }
@@ -315,21 +315,21 @@ fn begin(mut s: Sorter, k: u64, v: u64) -> Result[(), Fault] waits {
     Ok(())
 }
 
-pub fn push(mut s: Sorter, key: Bytes, value: Bytes) -> Result[(), Fault] waits {
+pub fn push(mut s: Sorter, key: Bytes, value: Bytes) -> Result[(), Fault] {
     begin(mut s, list.len(key), list.len(value))?
     list.append(mut s.data, key)
     list.append(mut s.data, value)
     Ok(())
 }
 
-pub fn push_u64(mut s: Sorter, key: Bytes, value: u64) -> Result[(), Fault] waits {
+pub fn push_u64(mut s: Sorter, key: Bytes, value: u64) -> Result[(), Fault] {
     begin(mut s, list.len(key), 8)?
     list.append(mut s.data, key)
     list.put_word_le(mut s.data, value)
     Ok(())
 }
 
-pub fn push_pair(mut s: Sorter, key: u64, value: u64) -> Result[(), Fault] waits {
+pub fn push_pair(mut s: Sorter, key: u64, value: u64) -> Result[(), Fault] {
     begin(mut s, 8, 8)?
     list.put_word_be(mut s.data, key)
     list.put_word_le(mut s.data, value)
@@ -339,8 +339,8 @@ pub fn push_pair(mut s: Sorter, key: u64, value: u64) -> Result[(), Fault] waits
 fn finish[A, E](
     take input: Sorter,
     mut state: A,
-    visit: scoped fn(mut A, Bytes, Bytes, bool, u64) -> Result[(), DrainError[E]] waits,
-) -> Result[Stats, DrainError[E]] waits {
+    visit: scoped fn(mut A, Bytes, Bytes, bool, u64) -> Result[(), DrainError[E]],
+) -> Result[Stats, DrainError[E]] {
     let mut s = take input
     if s.poisoned {
         return Error(Sort(Poisoned))
@@ -402,8 +402,8 @@ fn finish[A, E](
 pub fn drain[A, E](
     take input: Sorter,
     mut state: A,
-    visit: scoped fn(mut A, Bytes, Bytes, bool) -> Result[(), E] waits,
-) -> Result[Stats, DrainError[E]] waits {
+    visit: scoped fn(mut A, Bytes, Bytes, bool) -> Result[(), E],
+) -> Result[Stats, DrainError[E]] {
     finish(
         take input,
         mut state,
@@ -413,7 +413,7 @@ pub fn drain[A, E](
             value: Bytes,
             first: bool,
             _live: u64,
-        ) -> Result[(), DrainError[E]] waits {
+        ) -> Result[(), DrainError[E]] {
             visit(mut acc, key, value, first) ?=> |e| Visit(take e)
             Ok(())
         },
@@ -423,8 +423,8 @@ pub fn drain[A, E](
 pub fn drain_u64[A, E](
     take input: Sorter,
     mut state: A,
-    visit: scoped fn(mut A, Bytes, u64, bool) -> Result[(), E] waits,
-) -> Result[Stats, DrainError[E]] waits {
+    visit: scoped fn(mut A, Bytes, u64, bool) -> Result[(), E],
+) -> Result[Stats, DrainError[E]] {
     finish(
         take input,
         mut state,
@@ -434,7 +434,7 @@ pub fn drain_u64[A, E](
             value: Bytes,
             first: bool,
             _live: u64,
-        ) -> Result[(), DrainError[E]] waits {
+        ) -> Result[(), DrainError[E]] {
             if list.len(value) != 8 {
                 return Error(Sort(WrongWidth))
             }
@@ -447,8 +447,8 @@ pub fn drain_u64[A, E](
 pub fn drain_pairs[A, E](
     take input: Sorter,
     mut state: A,
-    visit: scoped fn(mut A, u64, u64, bool) -> Result[(), E] waits,
-) -> Result[Stats, DrainError[E]] waits {
+    visit: scoped fn(mut A, u64, u64, bool) -> Result[(), E],
+) -> Result[Stats, DrainError[E]] {
     finish(
         take input,
         mut state,
@@ -458,7 +458,7 @@ pub fn drain_pairs[A, E](
             value: Bytes,
             first: bool,
             _live: u64,
-        ) -> Result[(), DrainError[E]] waits {
+        ) -> Result[(), DrainError[E]] {
             if list.len(key) != 8 || list.len(value) != 8 {
                 return Error(Sort(WrongWidth))
             }

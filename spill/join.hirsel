@@ -29,7 +29,7 @@ pub fn open_join(scratch: Dir, config: Config, max_matches: u64) -> Result[Joine
     Ok(Joiner(sorter: take sorter, max_matches: max_matches))
 }
 
-fn push_side(mut j: Joiner, key: Bytes, value: Bytes, side: u8) -> Result[(), Fault] waits {
+fn push_side(mut j: Joiner, key: Bytes, value: Bytes, side: u8) -> Result[(), Fault] {
     let limit = j.sorter.layout.window - 9
     if j.sorter.poisoned {
         return Error(Poisoned)
@@ -46,11 +46,11 @@ fn push_side(mut j: Joiner, key: Bytes, value: Bytes, side: u8) -> Result[(), Fa
     Ok(())
 }
 
-pub fn push_left(mut j: Joiner, key: Bytes, value: Bytes) -> Result[(), Fault] waits {
+pub fn push_left(mut j: Joiner, key: Bytes, value: Bytes) -> Result[(), Fault] {
     push_side(mut j, key, value, 0)
 }
 
-pub fn push_right(mut j: Joiner, key: Bytes, value: Bytes) -> Result[(), Fault] waits {
+pub fn push_right(mut j: Joiner, key: Bytes, value: Bytes) -> Result[(), Fault] {
     push_side(mut j, key, value, 1)
 }
 
@@ -83,7 +83,7 @@ fn reserved(s: Side) -> u64 {
     }
 }
 
-fn spill_page(mut s: Side, mut stats: JoinStats) -> Result[(), Fault] waits {
+fn spill_page(mut s: Side, mut stats: JoinStats) -> Result[(), Fault] {
     if let Some(mut out) = s.output {
         host.write(mut out, s.h.data) ?=> |e| Io(e.error)
         account(mut stats.replay_bytes_written, list.len(s.h.data))?
@@ -99,7 +99,7 @@ fn append_side(
     ceiling: u64,
     value: Bytes,
     mut stats: JoinStats,
-) -> Result[(), Fault] waits {
+) -> Result[(), Fault] {
     let n = 8 + list.len(value)
     let flush = n > list.capacity(s.h.data) - list.len(s.h.data)
     if flush || option.is_some(s.input) {
@@ -132,7 +132,7 @@ fn rewind(mut s: Side) {
     }
 }
 
-fn ready(mut s: Side, mut stats: JoinStats) -> Result[(), Fault] waits {
+fn ready(mut s: Side, mut stats: JoinStats) -> Result[(), Fault] {
     spill_page(mut s, mut stats)?
     if let Some(take out) = replace(mut s.output, None) {
         host.close(take out) ?=> |e| Io(e)
@@ -141,7 +141,7 @@ fn ready(mut s: Side, mut stats: JoinStats) -> Result[(), Fault] waits {
     Ok(())
 }
 
-fn advance_side(mut s: Side, mut stats: JoinStats) -> Result[(u64, u64), Fault] waits {
+fn advance_side(mut s: Side, mut stats: JoinStats) -> Result[(u64, u64), Fault] {
     if let Some(mut f) = s.input {
         load_head(mut s.h, mut f, mut stats.replay_bytes_read)?
         if s.h.payload != s.h.at + 8 {
@@ -173,8 +173,8 @@ fn after_group(count: u64, left: u64, right: u64, cap: u64) -> Result[u64, Fault
 fn emit_group[A, E](
     mut g: EqualGroup,
     mut state: A,
-    visit: scoped fn(mut A, Bytes, Bytes, Bytes) -> Result[(), E] waits,
-) -> Result[(), DrainError[E]] waits {
+    visit: scoped fn(mut A, Bytes, Bytes, Bytes) -> Result[(), E],
+) -> Result[(), DrainError[E]] {
     if option.is_some(g.left.input) || option.is_some(g.right.input) {
         g.stats.spilled_groups += 1
     }
@@ -209,8 +209,8 @@ fn emit_group[A, E](
 pub fn drain_join[A, E](
     take input: Joiner,
     mut state: A,
-    visit: scoped fn(mut A, Bytes, Bytes, Bytes) -> Result[(), E] waits,
-) -> Result[JoinStats, DrainError[E]] waits {
+    visit: scoped fn(mut A, Bytes, Bytes, Bytes) -> Result[(), E],
+) -> Result[JoinStats, DrainError[E]] {
     let Joiner(sorter: take sorter, max_matches: cap) = take input
     let scratch = sorter.scratch
     let ceiling = sorter.config.scratch_bytes
@@ -241,7 +241,7 @@ pub fn drain_join[A, E](
             tagged: Bytes,
             first: bool,
             live: u64,
-        ) -> Result[(), DrainError[E]] waits {
+        ) -> Result[(), DrainError[E]] {
             if first {
                 emit_group(mut group, mut out, visit)?
                 reset_side(mut group.left)

@@ -34,14 +34,14 @@ fn buffer(n: u64) -> Result[Bytes, Fault] {
     Ok(take b)
 }
 
-fn new_tape(scratch: Dir, window: u64) -> Result[Tape, Fault] waits {
+fn new_tape(scratch: Dir, window: u64) -> Result[Tape, Fault] {
     let pending = buffer(window)?
     let (input, output) = scratch_pair(scratch)?
     let writer = Writer(output: take output, size: 0, runs: 0, pending: take pending)
     Ok(Tape(input: take input, writer: take writer))
 }
 
-fn scratch_pair(scratch: Dir) -> Result[(HostFile, HostFile), Fault] waits {
+fn scratch_pair(scratch: Dir) -> Result[(HostFile, HostFile), Fault] {
     let prefix = ".spill-"
     let mut path = string.with_capacity(string.byte_len(prefix) + host.TEMP_NAME_SPARE_BYTES)
     string.push(mut path, prefix)
@@ -57,7 +57,7 @@ fn scratch_pair(scratch: Dir) -> Result[(HostFile, HostFile), Fault] waits {
     Ok((take input, take output))
 }
 
-fn send(mut t: Writer) -> Result[(), Fault] waits {
+fn send(mut t: Writer) -> Result[(), Fault] {
     let n = list.len(t.pending)
     if n > 0 {
         host.write(mut t.output, t.pending) ?=> |e| Io(e.error)
@@ -67,7 +67,7 @@ fn send(mut t: Writer) -> Result[(), Fault] waits {
     Ok(())
 }
 
-fn start_run(mut t: Writer, size: u64, ceiling: u64) -> Result[(), Fault] waits {
+fn start_run(mut t: Writer, size: u64, ceiling: u64) -> Result[(), Fault] {
     let used = t.size + list.len(t.pending)
     if 8 + size > ceiling - used {
         return Error(ScratchLimit)
@@ -80,7 +80,7 @@ fn start_run(mut t: Writer, size: u64, ceiling: u64) -> Result[(), Fault] waits 
     Ok(())
 }
 
-fn put_record(mut t: Writer, record: Bytes) -> Result[(), Fault] waits {
+fn put_record(mut t: Writer, record: Bytes) -> Result[(), Fault] {
     if list.len(record) > list.capacity(t.pending) - list.len(t.pending) {
         send(mut t)?
     }
@@ -88,7 +88,7 @@ fn put_record(mut t: Writer, record: Bytes) -> Result[(), Fault] waits {
     Ok(())
 }
 
-fn split_tape(take t: Tape) -> Result[(Source, Writer), Fault] waits {
+fn split_tape(take t: Tape) -> Result[(Source, Writer), Fault] {
     let Tape(input: take f, writer: take w) = take t
     let mut out = take w
     send(mut out)?
@@ -102,7 +102,7 @@ fn split_tape(take t: Tape) -> Result[(Source, Writer), Fault] waits {
     Ok((take source, take out))
 }
 
-fn seal(take out: Writer, mut stats: Stats) -> Result[(), Fault] waits {
+fn seal(take out: Writer, mut stats: Stats) -> Result[(), Fault] {
     let Writer(output: take f, size: n, runs: _, pending: _) = take out
     host.close(take f) ?=> |e| Io(e)
     account(mut stats.bytes_written, n)?

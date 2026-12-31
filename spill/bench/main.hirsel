@@ -8,7 +8,7 @@ type Verify {
     digest: u64,
 }
 
-fn expect(mut v: Verify, key: u64, data: u64, first: bool) -> Result[(), String] waits {
+fn expect(mut v: Verify, key: u64, data: u64, first: bool) -> Result[(), String] {
     if v.seen >= v.n || first != v.first || key != v.key || data != v.position {
         return Error("unexpected record \(v.seen) at key \(v.key), row \(v.position)")
     }
@@ -23,7 +23,7 @@ fn expect(mut v: Verify, key: u64, data: u64, first: bool) -> Result[(), String]
     Ok(())
 }
 
-fn expect_text(mut v: Verify, key: Bytes, data: u64, first: bool) -> Result[(), String] waits {
+fn expect_text(mut v: Verify, key: Bytes, data: u64, first: bool) -> Result[(), String] {
     let n = 8 + v.key % 48
     if list.len(key) != n || list.word_be::[u64](key, 0) != v.key {
         return Error("bad variable key")
@@ -41,7 +41,7 @@ fn expect_composite(
     key: Bytes,
     value: Bytes,
     first: bool,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let group = if v.key < v.keys / 2 {
         0u64
     } else {
@@ -62,7 +62,7 @@ fn expect_composite(
     expect(mut v, v.key, list.word_le(value, 9), first)
 }
 
-fn expect_packed(mut v: Verify, key: Bytes, value: Bytes, first: bool) -> Result[(), String] waits {
+fn expect_packed(mut v: Verify, key: Bytes, value: Bytes, first: bool) -> Result[(), String] {
     if list.len(key) != 14
         || key[0] != 1
         || list.word_be::[u64](key, 1) != v.key
@@ -81,7 +81,7 @@ fn expect_packed(mut v: Verify, key: Bytes, value: Bytes, first: bool) -> Result
     Ok(())
 }
 
-fn expect_path(mut v: Verify, key: Bytes, value: u64, first: bool) -> Result[(), String] waits {
+fn expect_path(mut v: Verify, key: Bytes, value: u64, first: bool) -> Result[(), String] {
     let prefix = b"https://example.test/objects/"
     let n = list.len(prefix)
     if list.len(key) != n + 8
@@ -92,7 +92,7 @@ fn expect_path(mut v: Verify, key: Bytes, value: u64, first: bool) -> Result[(),
     expect(mut v, v.key, value, first)
 }
 
-fn expect_ids(mut v: Verify, key: Bytes, value: Bytes, first: bool) -> Result[(), String] waits {
+fn expect_ids(mut v: Verify, key: Bytes, value: Bytes, first: bool) -> Result[(), String] {
     let rank = v.key
     let id = 0xc000000000000000 + rank * (0x4000000000000000 / v.keys)
     if list.len(key) != 14
@@ -109,7 +109,7 @@ fn expect_ids(mut v: Verify, key: Bytes, value: Bytes, first: bool) -> Result[()
     expect(mut v, rank, list.word_le(value, 1), first)
 }
 
-fn expect_blob(mut v: Verify, key: Bytes, data: Bytes, first: bool) -> Result[(), String] waits {
+fn expect_blob(mut v: Verify, key: Bytes, data: Bytes, first: bool) -> Result[(), String] {
     if list.len(key) != 8
         || list.word_be::[u64](key, 0) != v.key
         || list.len(data) != 100
@@ -143,7 +143,7 @@ fn number(argv: Args, idx: u64, fallback: u64) -> Result[u64, String] {
     }
 }
 
-pub fn main(argv: Args, clock: Clock, d: Dir, out: Stdout) -> Result[(), String] waits {
+pub fn main(argv: Args, clock: Clock, d: Dir, out: Stdout) -> Result[(), String] {
     let mode = match args.get(argv, 0) {
         None => "pairs",
         Some(s) => clone(s),

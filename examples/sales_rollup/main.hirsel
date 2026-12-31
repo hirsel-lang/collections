@@ -21,7 +21,7 @@ fn add_units(mut total: u64, i: u64, s: Sale) -> Result[(), String] {
     Ok(())
 }
 
-pub fn main(out: Stdout) -> Result[(), String] waits {
+pub fn main(out: Stdout) -> Result[(), String] {
     let rows: List[
         Sale,
     ] = [

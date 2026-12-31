@@ -6,7 +6,7 @@ fn append_fields(mut out: Bytes, key: Bytes, left: Bytes, right: Bytes) -> Resul
 }
 
 @test
-fn sqlite_join1_composite_key(d: Dir) -> Result[(), String] waits {
+fn sqlite_join1_composite_key(d: Dir) -> Result[(), String] {
     let mut j = result.unwrap(open_join(host.read_only(d), tiny(3), 2))
     for n in [3u8, 2u8, 1u8] {
         push_left(mut j, [n + 1, n + 2], [n]) ?=> |_| "left"
@@ -38,7 +38,7 @@ fn expect_pair(mut expected: ExpectedJoin, key: Bytes, a: Bytes, b: Bytes) -> Re
     Ok(())
 }
 
-fn compare_join(d: Dir, conf: Config, m: u64, n: u64) -> Result[(), String] waits {
+fn compare_join(d: Dir, conf: Config, m: u64, n: u64) -> Result[(), String] {
     let mut left: List[(Bytes, Bytes)] = []
     let mut right: List[(Bytes, Bytes)] = []
     let keys: List[
@@ -92,7 +92,7 @@ fn compare_join(d: Dir, conf: Config, m: u64, n: u64) -> Result[(), String] wait
 }
 
 @test
-fn interleaved_inner_join_matches_nested_loop(d: Dir) -> Result[(), String] waits {
+fn interleaved_inner_join_matches_nested_loop(d: Dir) -> Result[(), String] {
     compare_join(d, tiny(3), 0, 0)?
     compare_join(d, tiny(3), 0, 150)?
     compare_join(d, tiny(3), 155, 0)?
@@ -109,7 +109,7 @@ type Pairs {
     stop: u64,
 }
 
-fn hot_expected(mut state: Pairs, key: Bytes, a: Bytes, b: Bytes) -> Result[(), u64] waits {
+fn hot_expected(mut state: Pairs, key: Bytes, a: Bytes, b: Bytes) -> Result[(), u64] {
     if state.seen == state.stop {
         return Error(state.seen)
     }
@@ -120,7 +120,7 @@ fn hot_expected(mut state: Pairs, key: Bytes, a: Bytes, b: Bytes) -> Result[(), 
     Ok(())
 }
 
-fn hot_join(d: Dir, conf: Config, m: u64, n: u64, cap: u64) -> Result[Joiner, Fault] waits {
+fn hot_join(d: Dir, conf: Config, m: u64, n: u64, cap: u64) -> Result[Joiner, Fault] {
     let mut j = open_join(d, conf, cap)?
     let mut row: Bytes = list.filled(8, 0u8)
     for i in 0u64 .. order.max(m, n) {
@@ -136,7 +136,7 @@ fn hot_join(d: Dir, conf: Config, m: u64, n: u64, cap: u64) -> Result[Joiner, Fa
 }
 
 @test
-fn hot_join_rewinds_both_spilled_sides_in_a_small_bound(d: Dir) waits {
+fn hot_join_rewinds_both_spilled_sides_in_a_small_bound(d: Dir) {
     let proof = bound bytes 8192 {
         let j = result.unwrap(hot_join(d, tiny(3), 193, 389, 75077))
         let mut state = Pairs(seen: 0, width: 389, stop: 75078)
@@ -155,7 +155,7 @@ fn count_match(mut seen: u64, _key: Bytes, _a: Bytes, _b: Bytes) -> Result[(), (
 }
 
 @test
-fn output_limit_refuses_a_whole_key_before_any_of_its_matches(d: Dir) -> Result[(), String] waits {
+fn output_limit_refuses_a_whole_key_before_any_of_its_matches(d: Dir) -> Result[(), String] {
     let max = 0xffffffffffffffffu64
     let mut counter = max
     let Error(CountOverflow) = account(mut counter, 1) else {
@@ -189,7 +189,7 @@ fn output_limit_refuses_a_whole_key_before_any_of_its_matches(d: Dir) -> Result[
     Ok(())
 }
 
-fn check_join_scratch(d: Dir) -> Result[(), String] waits {
+fn check_join_scratch(d: Dir) -> Result[(), String] {
     let mut c = tiny(3)
     let mut st = Pairs(seen: 0, width: 28, stop: 9999)
     let a = result.unwrap(hot_join(d, c, 28, 28, 784))
@@ -234,16 +234,16 @@ fn check_join_scratch(d: Dir) -> Result[(), String] waits {
 }
 
 @test
-fn scratch_covers_sort_and_both_replays_and_cleans_up_on_error(d: Dir) -> Result[(), String] waits {
+fn scratch_covers_sort_and_both_replays_and_cleans_up_on_error(d: Dir) -> Result[(), String] {
     isolated(d, check_join_scratch)
 }
 
 @test
-fn merge_leaves_room_for_both_replays(d: Dir) -> Result[(), String] waits {
+fn merge_leaves_room_for_both_replays(d: Dir) -> Result[(), String] {
     isolated(d, check_merge_replay)
 }
 
-fn check_merge_replay(d: Dir) -> Result[(), String] waits {
+fn check_merge_replay(d: Dir) -> Result[(), String] {
     let mut c = tiny(3)
     let initial = 98u64 * 17 + 4 * 8
     let compact = 98u64 * 17 + 2 * 8
@@ -278,7 +278,7 @@ fn check_merge_replay(d: Dir) -> Result[(), String] waits {
         let outcome = drain_join(
             take join,
             mut pairs,
-            scoped fn(mut p: Pairs, k: Bytes, a: Bytes, b: Bytes) -> Result[(), u64] waits {
+            scoped fn(mut p: Pairs, k: Bytes, a: Bytes, b: Bytes) -> Result[(), u64] {
                 assert(k == key)
                 hot_expected(mut p, b"", a, b)
             },

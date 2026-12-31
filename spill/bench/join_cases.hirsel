@@ -37,7 +37,7 @@ fn run_join(
     clock: Clock,
     d: Dir,
     out: Stdout,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let hot = mode == "join-hot"
     if (hot && (n < 1 || n > 65536)) || (!hot && (n < 22 || n > 10000000)) {
         return Error("join scale must be 22..10000000, join-hot 1..65536")

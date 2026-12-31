@@ -27,7 +27,7 @@ type Merge {
     winners: List[u64],
 }
 
-fn require(mut h: Head, mut f: HostFile, n: u64, mut bytes_read: u64) -> Result[(), Fault] waits {
+fn require(mut h: Head, mut f: HostFile, n: u64, mut bytes_read: u64) -> Result[(), Fault] {
     if n <= list.len(h.data) - h.at {
         return Ok(())
     }
@@ -52,7 +52,7 @@ fn head_key(h: Head) -> View[Bytes] in h noalloc {
     list.slice(h.data, h.at + 8, h.payload)
 }
 
-fn load_head(mut h: Head, mut f: HostFile, mut bytes_read: u64) -> Result[(), Fault] waits {
+fn load_head(mut h: Head, mut f: HostFile, mut bytes_read: u64) -> Result[(), Fault] {
     let n = h.end - (h.base + h.at)
     if n < 8 {
         return Error(Corrupt)
@@ -141,7 +141,7 @@ fn read_run(
     mut pos: u64,
     mut h: Head,
     mut stats: Stats,
-) -> Result[(), Fault] waits {
+) -> Result[(), Fault] {
     if pos == source.prefix_end {
         pos = source.suffix_at
     }
@@ -173,7 +173,7 @@ fn open_merge(
     n: u64,
     window: u64,
     mut stats: Stats,
-) -> Result[Merge, Fault] waits {
+) -> Result[Merge, Fault] {
     let mut m = Merge(heads: list.new(), winners: list.new())
     list.try_reserve(mut m.heads, n) ?=> |c| Allocation(c)
     list.try_reserve(mut m.winners, n * 2) ?=> |c| Allocation(c)
@@ -193,7 +193,7 @@ fn open_merge(
     Ok(take m)
 }
 
-fn step(mut m: Merge, mut f: HostFile, mut stats: Stats) -> Result[(), Fault] waits {
+fn step(mut m: Merge, mut f: HostFile, mut stats: Stats) -> Result[(), Fault] {
     let i = m.winners[1]
     m.heads[i].at = m.heads[i].next
     let mut node = list.len(m.heads) + i
@@ -219,7 +219,7 @@ fn pass(
     fan: u64,
     window: u64,
     mut stats: Stats,
-) -> Result[(), Fault] waits {
+) -> Result[(), Fault] {
     let mut pos = start
     let mut left = runs
     while left != 0 limit runs {
@@ -268,7 +268,7 @@ fn prepare(
     window: u64,
     replay_bound: u64,
     mut stats: Stats,
-) -> Result[Source, Fault] waits {
+) -> Result[Source, Fault] {
     let mut current = take initial
     let fan = config.fan_in
     for _ in 0u64 .. 64 {

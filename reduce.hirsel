@@ -41,9 +41,9 @@ pub fn partition[A: cross, E: cross](
     take initial: A,
     fold: scoped fn(u64, u64) -> Partial[A, E],
     start: scoped fn(u64, u64) -> Result[Task[Partial[A, E]], Capacity],
-    join: fn(take Task[Partial[A, E]]) -> Result[Partial[A, E], JoinError] waits,
+    join: fn(take Task[Partial[A, E]]) -> Result[Partial[A, E], JoinError],
     merge: scoped fn(mut A, take A),
-) -> Result[A, Fault[E]] waits {
+) -> Result[A, Fault[E]] {
     if plan.block_rows == 0 || plan.max_partials == 0 || plan.workers == 0 {
         return Error(InvalidPlan)
     }

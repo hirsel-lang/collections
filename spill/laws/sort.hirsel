@@ -8,7 +8,7 @@ type Oracle {
     groups: u64,
 }
 
-fn expect(mut m: Oracle, key: Bytes, value: u64, first: bool) -> Result[(), String] waits {
+fn expect(mut m: Oracle, key: Bytes, value: u64, first: bool) -> Result[(), String] {
     if m.at >= list.len(m.expected) {
         return Error("extra row")
     }
@@ -26,7 +26,7 @@ fn expect(mut m: Oracle, key: Bytes, value: u64, first: bool) -> Result[(), Stri
     Ok(())
 }
 
-fn same_as_stable(d: Dir, conf: Config, rows: List[Bytes]) -> Result[Stats, String] waits {
+fn same_as_stable(d: Dir, conf: Config, rows: List[Bytes]) -> Result[Stats, String] {
     let mut w = open(d, conf) ?=> |_| "cannot open"
     let mut m = Oracle(expected: [], at: 0, groups: 0)
     for i in 0u64 .. list.len(rows) {
@@ -51,7 +51,7 @@ fn same_as_stable(d: Dir, conf: Config, rows: List[Bytes]) -> Result[Stats, Stri
 }
 
 @test
-fn stable_bytes_across_fan_in_and_empty_prefixes(d: Dir) -> Result[(), String] waits {
+fn stable_bytes_across_fan_in_and_empty_prefixes(d: Dir) -> Result[(), String] {
     let empty = same_as_stable(d, tiny(3), [])?
     assert(empty.rows == 0 && empty.runs == 0 && empty.groups == 0)
     let keys: List[
@@ -160,7 +160,7 @@ fn sqlite_fold(
     key: Bytes,
     value: Bytes,
     first: bool,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     if list.len(key) != 1 || list.len(value) != 100 {
         return Error("record changed width")
     }
@@ -186,7 +186,7 @@ fn sqlite_fold(
 }
 
 @test
-fn sqlite_sort2_five_groups(d: Dir) -> Result[(), String] waits {
+fn sqlite_sort2_five_groups(d: Dir) -> Result[(), String] {
     let c = Config(memory_bytes: 262144, scratch_bytes: 33554432, fan_in: 7)
     let mut w = result.unwrap(open(d, c))
     let mut key: Bytes = [0]
@@ -209,7 +209,7 @@ fn sqlite_sort2_five_groups(d: Dir) -> Result[(), String] waits {
 }
 
 @test
-fn sqlite_sort3_large_records(d: Dir) -> Result[(), String] waits {
+fn sqlite_sort3_large_records(d: Dir) -> Result[(), String] {
     let c = Config(memory_bytes: 65536, scratch_bytes: 8388608, fan_in: 4)
     let mut input: List[Bytes] = []
     let mut rng = std.rand.new(5000, 256)
@@ -230,7 +230,7 @@ fn ignore(mut seen: u64, _key: u64, _value: u64, _first: bool) -> Result[(), u64
     Ok(())
 }
 
-fn stop(mut seen: u64, _key: u64, _value: u64, _first: bool) -> Result[(), u64] waits {
+fn stop(mut seen: u64, _key: u64, _value: u64, _first: bool) -> Result[(), u64] {
     if seen == 17 {
         return Error(seen)
     }
@@ -238,7 +238,7 @@ fn stop(mut seen: u64, _key: u64, _value: u64, _first: bool) -> Result[(), u64] 
     Ok(())
 }
 
-fn fill_pairs(d: Dir, conf: Config, n: u64) -> Result[Sorter, Fault] waits {
+fn fill_pairs(d: Dir, conf: Config, n: u64) -> Result[Sorter, Fault] {
     let mut input = open(d, conf)?
     for i in 0u64 .. n {
         push_pair(mut input, n - i, i)?
@@ -246,7 +246,7 @@ fn fill_pairs(d: Dir, conf: Config, n: u64) -> Result[Sorter, Fault] waits {
     Ok(take input)
 }
 
-fn clean(d: Dir) -> Result[(), String] waits {
+fn clean(d: Dir) -> Result[(), String] {
     let mut entries: List[std.dir.Entry] = []
     std.dir.list(d, mut entries, None) ?=> |_| "list failed"
     if !list.is_empty(entries) {
@@ -257,8 +257,8 @@ fn clean(d: Dir) -> Result[(), String] waits {
 
 fn isolated(
     root: Dir,
-    run: scoped fn(Dir) -> Result[(), String] waits,
-) -> Result[(), String] waits {
+    run: scoped fn(Dir) -> Result[(), String],
+) -> Result[(), String] {
     let mut name = string.with_capacity(host.TEMP_NAME_SPARE_BYTES)
     let d = std.dir.create_temp(root, mut name) ?=> |_| "cannot create scratch directory"
     let outcome = run(d)
@@ -267,11 +267,11 @@ fn isolated(
 }
 
 @test
-fn clean_scratch_and_exact_prefix_on_early_exit(d: Dir) -> Result[(), String] waits {
+fn clean_scratch_and_exact_prefix_on_early_exit(d: Dir) -> Result[(), String] {
     isolated(d, check_cleanup)
 }
 
-fn check_cleanup(d: Dir) -> Result[(), String] waits {
+fn check_cleanup(d: Dir) -> Result[(), String] {
     let mut count = 0u64
     let rows = result.unwrap(fill_pairs(d, tiny(3), 1309))
     clean(d)?
@@ -289,11 +289,11 @@ fn check_cleanup(d: Dir) -> Result[(), String] waits {
 }
 
 @test
-fn budgets_and_failed_append(d: Dir) -> Result[(), String] waits {
+fn budgets_and_failed_append(d: Dir) -> Result[(), String] {
     isolated(d, check_budgets)
 }
 
-fn check_budgets(d: Dir) -> Result[(), String] waits {
+fn check_budgets(d: Dir) -> Result[(), String] {
     let mut conf = tiny(2)
     conf.scratch_bytes = 0
     let mut w = result.unwrap(open(d, conf))
@@ -342,7 +342,7 @@ fn check_budgets(d: Dir) -> Result[(), String] waits {
 }
 
 @test
-fn stable_at_pivot_width_and_tie_boundaries(d: Dir) -> Result[(), String] waits {
+fn stable_at_pivot_width_and_tie_boundaries(d: Dir) -> Result[(), String] {
     let resident = Config(memory_bytes: 1048576, scratch_bytes: 0, fan_in: 3)
     let mixed = same_as_stable(d, resident, [b"ca", b"abcd", b"", b"ab", b"ca", b"aa"])?
     assert(mixed.groups == 5)
@@ -383,11 +383,11 @@ fn stable_at_pivot_width_and_tie_boundaries(d: Dir) -> Result[(), String] waits 
 }
 
 @test
-fn merge_keeps_stable_prefix_with_exact_file_and_memory_limits(d: Dir) -> Result[(), String] waits {
+fn merge_keeps_stable_prefix_with_exact_file_and_memory_limits(d: Dir) -> Result[(), String] {
     isolated(d, check_merge_limits)
 }
 
-fn check_merge_limits(d: Dir) -> Result[(), String] waits {
+fn check_merge_limits(d: Dir) -> Result[(), String] {
     let mut c = tiny(16)
     let width = result.unwrap(max_record_bytes(c)) + 8
     assert(width == 85)
