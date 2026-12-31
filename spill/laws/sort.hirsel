@@ -110,6 +110,53 @@ fn stable_bytes_across_fan_in_and_empty_prefixes(d: Dir) -> Result[(), String] {
 }
 
 @test
+fn stable_order_inside_large_abbreviation_ties(d: Dir) -> Result[(), String] {
+    let memory = Config(memory_bytes: 1048576, scratch_bytes: 0, fan_in: 3)
+    let disk = Config(memory_bytes: 131072, scratch_bytes: 16777216, fan_in: 3)
+    for count in [63u64, 64u64, 65u64, 1025u64] {
+        for fixed in [false, true] {
+            let mut rows: List[Bytes] = []
+            for i in 0u64 .. 4 * count {
+                let part = (i * 3) % 4
+                let v = (i * 29) % 97
+                let mut key: Bytes = [int.truncate::[u64, u8](part)]
+                // A different leading byte hides both short and very long common prefixes.
+                list.fill(
+                    mut key,
+                    if !fixed && part == 2 {
+                        139u64
+                    } else {
+                        23u64
+                    },
+                    255u8,
+                )
+                if part != 3 || fixed {
+                    list.put_word_be(
+                        mut key,
+                        if part == 3 {
+                            0u64
+                        } else {
+                            v
+                        },
+                    )
+                }
+                if !fixed {
+                    list.fill(mut key, v % 3, 0u8)
+                }
+                list.push(mut rows, take key)
+            }
+            let inner = same_as_stable(d, memory, rows)?
+            let outer = same_as_stable(d, disk, rows)?
+            assert(inner.runs == 0 && inner.groups == outer.groups)
+            if count == 1025 {
+                assert(outer.runs > 1)
+            }
+        }
+    }
+    Ok(())
+}
+
+@test
 fn prefix_order_property() -> Result[(), ()] {
     std.prop.check(
         std.prop.config(),

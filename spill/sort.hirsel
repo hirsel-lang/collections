@@ -181,24 +181,17 @@ fn compare_rows(data: Bytes, a: u64, b: u64) -> Order noalloc {
     )
 }
 
-fn sort_run(data: Bytes, mut slots: List[u64], mut ties: List[u64]) {
+// A stride greater than one is valid only on the complete, evenly spaced
+// input. With irregular offsets, including a stable tie from an earlier
+// pass, the last slot is the largest byte position.
+fn abbreviate(data: Bytes, mut slots: List[u64], stride: u64) -> (u64, bool) {
     let n = list.len(slots)
-    if n < 2
-        || list.is_sorted_by(
-            slots,
-            scoped fn(a: u64, b: u64) -> Order {
-                compare_rows(data, a, b)
-            },
-        ) {
-        return
-    }
+    let tag_bits: u64 = int.widen(int.leading_zeros(slots[n - 1] / stride))
+    let mask = 0xffffffffffffffffu64 >> tag_bits
     let pivot = row_key(data, slots[n / 2])
     // At most one byte orders first-difference positions on either side of the pivot.
     let width = order.min(list.len(pivot), 127u64)
     let bucket_bits: u64 = int.widen(64 - int.leading_zeros(2 * width | 1))
-    let stride = row_stride(slots)
-    let tag_bits: u64 = int.widen(int.leading_zeros(slots[n - 1] / stride))
-    let mask = 0xffffffffffffffffu64 >> tag_bits
     let mut complete = true
     for i in 0u64 .. n {
         let key = row_key(data, slots[i])
@@ -224,6 +217,38 @@ fn sort_run(data: Bytes, mut slots: List[u64], mut ties: List[u64]) {
     if !list.is_sorted(slots) {
         list.sort_ordered(mut slots)
     }
+    (mask, complete)
+}
+
+fn compare_ties(data: Bytes, mut slots: List[u64], mut ties: List[u64], lo: u64, hi: u64) {
+    list.clear(mut ties)
+    list.append(mut ties, list.slice(slots, lo, hi))
+    list.sort(
+        mut ties,
+        scoped fn(a: u64, b: u64) -> Order {
+            match compare_rows(data, a, b) {
+                Equal => order.compare(a, b),
+                Less => Less,
+                Greater => Greater,
+            }
+        },
+    )
+    list.copy_from_slice(mut slots, lo, ties)
+}
+
+fn sort_run(data: Bytes, mut slots: List[u64], mut ties: List[u64]) {
+    let n = list.len(slots)
+    if n < 2
+        || list.is_sorted_by(
+            slots,
+            scoped fn(a: u64, b: u64) -> Order {
+                compare_rows(data, a, b)
+            },
+        ) {
+        return
+    }
+    let stride = row_stride(slots)
+    let (mask, complete) = abbreviate(data, mut slots, stride)
     // With equal lengths and no truncation the input position alone breaks ties stably.
     if complete {
         for i in 0u64 .. n {
@@ -244,20 +269,33 @@ fn sort_run(data: Bytes, mut slots: List[u64], mut ties: List[u64]) {
             if compare_rows(data, slots[lo], slots[lo + 1]) == Greater {
                 list.swap(mut slots, lo, lo + 1)
             }
+        } else if hi - lo >= 64 {
+            refine_tie(data, mut slots, mut ties, lo, hi)
         } else if hi - lo > 2 {
-            list.clear(mut ties)
-            list.append(mut ties, list.slice(slots, lo, hi))
-            list.sort(
-                mut ties,
-                scoped fn(a: u64, b: u64) -> Order {
-                    match compare_rows(data, a, b) {
-                        Equal => order.compare(a, b),
-                        Less => Less,
-                        Greater => Greater,
-                    }
-                },
-            )
-            list.copy_from_slice(mut slots, lo, ties)
+            compare_ties(data, mut slots, mut ties, lo, hi)
+        }
+        lo = hi
+    }
+}
+
+// One more pivot can look past the prefix shared by a large tie. Every
+// subgroup keeps its original offsets and falls back to full comparisons.
+fn refine_tie(data: Bytes, mut slots: List[u64], mut ties: List[u64], start: u64, end: u64) {
+    list.clear(mut ties)
+    list.append(mut ties, list.slice(slots, start, end))
+    let (mask, complete) = abbreviate(data, mut ties, 1)
+    list.copy_from_slice(mut slots, start, ties)
+    let mut lo = start
+    while lo < end limit end - start {
+        let tag = slots[lo] & ~mask
+        slots[lo] = slots[lo] & mask
+        let mut hi = lo + 1
+        while hi < end && slots[hi] & ~mask == tag {
+            slots[hi] = slots[hi] & mask
+            hi += 1
+        }
+        if !complete && hi - lo > 1 {
+            compare_ties(data, mut slots, mut ties, lo, hi)
         }
         lo = hi
     }

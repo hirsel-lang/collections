@@ -81,6 +81,23 @@ fn expect_packed(mut v: Verify, key: Bytes, value: Bytes, first: bool) -> Result
     Ok(())
 }
 
+fn expect_prefixes(mut v: Verify, key: Bytes, value: u64, first: bool) -> Result[(), String] {
+    let common = b"/objects/by-timestamp/"
+    let at = 1 + list.len(common)
+    if list.len(key) != at + 8 + v.key % 16
+        || key[0] != int.truncate::[u64, u8](v.key >> 12)
+        || list.slice(key, 1, at) != common
+        || list.word_be::[u64](key, at) != v.key {
+        return Error("unexpected key under shared prefix")
+    }
+    for i in at + 8 .. list.len(key) {
+        if key[i] != 0 {
+            return Error("unexpected suffix")
+        }
+    }
+    expect(mut v, v.key, value, first)
+}
+
 fn expect_path(mut v: Verify, key: Bytes, value: u64, first: bool) -> Result[(), String] {
     let prefix = b"https://example.test/objects/"
     let n = list.len(prefix)
@@ -242,6 +259,19 @@ pub fn main(argv: Args, clock: Clock, d: Dir, out: Stdout) -> Result[(), String]
             }
             spill.drain(take w, mut v, expect_packed)
         },
+        "prefixes" => {
+            let mut k: Bytes = list.with_capacity(48)
+            for i in 0u64 .. n {
+                let key = (40503 * i) % keys
+                list.clear(mut k)
+                list.push(mut k, int.truncate::[u64, u8](key >> 12))
+                list.append(mut k, b"/objects/by-timestamp/")
+                list.put_word_be(mut k, key)
+                list.fill(mut k, key % 16, 0u8)
+                spill.push_u64(mut w, k, i) ?=> |_| "prefix push failed"
+            }
+            spill.drain_u64(take w, mut v, expect_prefixes)
+        },
         "paths" => {
             let mut k: Bytes = b"https://example.test/objects/"
             let at = list.len(k)
@@ -286,7 +316,7 @@ pub fn main(argv: Args, clock: Clock, d: Dir, out: Stdout) -> Result[(), String]
             spill.drain(take w, mut v, expect_blob)
         },
         _ => return Error(
-            "usage: pairs|bytes|composite|ids|packed|packed-ordered|packed-equal|paths|sqlite|join|join-hot [scale] [memory_bytes] [fan_in]",
+            "usage: pairs|bytes|composite|ids|packed|packed-ordered|packed-equal|paths|prefixes|sqlite|join|join-hot [scale] [memory_bytes] [fan_in]",
         ),
     }
     let s = stats
