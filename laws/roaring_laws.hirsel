@@ -160,6 +160,24 @@ fn sorted_model_covers_container_shapes_and_boundary() -> Result[(), String] {
     let high = steps(20000, 4, true, 11)
     compare(low, high)
     compare(high, low)
+    // Two bitmaps with 4096 or 4097 shared values, the last bit at 65535.
+    let mut grid: List[u32] = []
+    for i in 0u32 .. 12290 {
+        list.push(mut grid, 4090 + i * 5)
+    }
+    for start in [4096u64, 4097u64] {
+        compare(list.slice(grid, 0, 8193), list.slice(grid, start, start + 8193))
+    }
+    // A block ending at each lane, including tails with a match carried past an unmatched value.
+    let spaced = stretches(96, 1, 0)
+    for shift in 0u32 .. 8 {
+        for size in [8u32, 9u32, 15u32, 16u32, 17u32] {
+            let mut part = stretches(size, 1, shift * 40)
+            list.insert(mut part, 3, shift * 40 + 90)
+            compare(spaced, part)
+            compare(part, spaced)
+        }
+    }
     // Cover the lane, inline storage and combined stack merge boundaries, plus skewed inputs.
     let lengths: List[u64] = [1, 7, 8, 9, 15, 16, 17, 23, 24, 25, 60, 700]
     for l in lengths {
