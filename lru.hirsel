@@ -29,7 +29,8 @@ pub opaque type Lru[K: key + shareable, V]: shareable + send {
     index: Map[K, u64],
     slots: List[Slot[K, V]],
     free: u64,
-    live: u64,
+    // Count successful insertions of absent keys, including the first beyond cap.
+    until_turnover: u64,
 }
 
 /// An empty bounded LRU cache holding at most `cap` entries.
@@ -38,7 +39,13 @@ pub opaque type Lru[K: key + shareable, V]: shareable + send {
 pub fn with_capacity[K: key + shareable, V](cap: u64) -> Lru[K, V] {
     let mut slots: List[Slot[K, V]] = list.new()
     list.push(mut slots, Slot(prev: 0, next: 0, entry: None))
-    Lru(cap, index: map.new(), slots: take slots, free: 0, live: 0)
+    Lru(
+        cap,
+        index: map.new(),
+        slots: take slots,
+        free: 0,
+        until_turnover: int.saturating_add(cap, 1),
+    )
 }
 
 /// Detaches a live slot from the recency circle.
@@ -68,7 +75,7 @@ fn promote_slot[K: key + shareable, V](mut c: Lru[K, V], slot: u64) noalloc {
 
 /// Number of entries currently in the cache.
 pub fn len[K: key + shareable, V](c: Lru[K, V]) -> u64 noalloc {
-    c.live
+    map.len(c.index)
 }
 
 /// Maximum number of entries this cache can hold.
@@ -78,12 +85,12 @@ pub fn capacity[K: key + shareable, V](c: Lru[K, V]) -> u64 noalloc {
 
 /// Whether the cache is empty.
 pub fn is_empty[K: key + shareable, V](c: Lru[K, V]) -> bool noalloc {
-    c.live == 0
+    map.is_empty(c.index)
 }
 
 /// Whether the cache has reached its capacity (`len == capacity`).
 pub fn is_full[K: key + shareable, V](c: Lru[K, V]) -> bool noalloc {
-    c.live == c.cap
+    len(c) == c.cap
 }
 
 /// Whether `key` is present, without updating its recency.
@@ -163,33 +170,54 @@ pub fn put[K: key + shareable, V](mut c: Lru[K, V], take key: K, take value: V) 
             None => fail("lru.put: indexed slot was vacant"),
         }
     }
-    // Prepare allocations before mutating so a Capacity refusal leaves the cache unchanged.
-    map.reserve(mut c.index, 1)
+    // Choose the slot and secure its storage before inserting the index entry.
+    // A Capacity refusal must leave the victim, free list and order intact.
+    let live = map.len(c.index)
     let map_key: K = clone(key)
-    if c.live == c.cap {
-        let victim = c.slots[0].prev
-        let old_entry = replace(mut c.slots[victim].entry, Some((take key, take value)))
+    let slot = if live == c.cap {
+        c.slots[0].prev
+    } else if c.free != 0 {
+        c.free
+    } else {
+        let n = list.len(c.slots)
+        if n == list.capacity(c.slots) {
+            // The last doubling can miss the sentinel by one slot. If the
+            // extra space is refused, grow just enough for this insertion.
+            if n == c.cap / 2 {
+                let _ = list.try_reserve(mut c.slots, c.cap - live)
+            }
+            list.reserve(mut c.slots, 1)
+        }
+        n
+    }
+    // At the first turnover a mostly full cache needs room for live keys,
+    // removed keys awaiting compaction and the incoming key. Ask once and
+    // fall back to ordinary map growth if that headroom is unavailable.
+    if c.until_turnover == 1 && live > c.cap / 2 {
+        let n = int.saturating_add(c.cap - live, int.saturating_add(c.cap, 1))
+        let _ = map.try_reserve(mut c.index, n)
+    }
+    map.insert(mut c.index, take map_key, slot)
+    if c.until_turnover != 0 {
+        c.until_turnover -= 1
+    }
+    if live == c.cap {
+        let old_entry = replace(mut c.slots[slot].entry, Some((take key, take value)))
         let (evicted_key, evicted_val) = match old_entry {
             Some((take ek, take ev)) => (take ek, take ev),
             None => fail("lru.put: tail slot was vacant"),
         }
         let _ = map.remove(mut c.index, evicted_key)
-        map.insert(mut c.index, take map_key, victim)
-        promote_slot(mut c, victim)
+        promote_slot(mut c, slot)
         return Evicted(key: take evicted_key, value: take evicted_val)
     }
-    let slot = if c.free != 0 {
-        let s = c.free
-        c.free = c.slots[s].next
-        let _ = replace(mut c.slots[s].entry, Some((take key, take value)))
-        s
+    if c.free != 0 {
+        c.free = c.slots[slot].next
+        let _ = replace(mut c.slots[slot].entry, Some((take key, take value)))
     } else {
         list.push(mut c.slots, Slot(prev: 0, next: 0, entry: Some((take key, take value))))
-        list.len(c.slots) - 1
     }
-    map.insert(mut c.index, take map_key, slot)
     attach_front(mut c, slot)
-    c.live = int.wrapping_add(c.live, 1)
     Inserted
 }
 
@@ -201,7 +229,6 @@ pub fn remove[K: key + shareable, V](mut c: Lru[K, V], key: K) -> Option[V] {
     detach(mut c, idx)
     c.slots[idx].next = c.free
     c.free = idx
-    c.live = int.wrapping_sub(c.live, 1)
     match replace(mut c.slots[idx].entry, None) {
         Some((_, take v)) => Some(take v),
         None => fail("lru.remove: indexed slot was vacant"),
@@ -217,7 +244,6 @@ pub fn pop_lru[K: key + shareable, V](mut c: Lru[K, V]) -> Option[(K, V)] {
     detach(mut c, idx)
     c.slots[idx].next = c.free
     c.free = idx
-    c.live = int.wrapping_sub(c.live, 1)
     let entry = replace(mut c.slots[idx].entry, None)
     let (k, v) = match entry {
         Some((take ek, take ev)) => (take ek, take ev),
@@ -234,12 +260,12 @@ pub fn clear[K: key + shareable, V](mut c: Lru[K, V]) {
     c.slots[0].prev = 0
     c.slots[0].next = 0
     c.free = 0
-    c.live = 0
+    c.until_turnover = int.saturating_add(c.cap, 1)
 }
 
 /// Returns all keys ordered from most-recently-used (front) to least-recently-used (back).
 pub fn keys_mru[K: key + shareable, V](c: Lru[K, V]) -> List[K] {
-    let mut out: List[K] = list.with_capacity(c.live)
+    let mut out: List[K] = list.with_capacity(len(c))
     let mut cur = c.slots[0].next
     while cur != 0 {
         if let Some((k, _)) = c.slots[cur].entry {
@@ -253,7 +279,7 @@ pub fn keys_mru[K: key + shareable, V](c: Lru[K, V]) -> List[K] {
 
 /// Returns all keys ordered from least-recently-used (back) to most-recently-used (front).
 pub fn keys_lru[K: key + shareable, V](c: Lru[K, V]) -> List[K] {
-    let mut out: List[K] = list.with_capacity(c.live)
+    let mut out: List[K] = list.with_capacity(len(c))
     let mut cur = c.slots[0].prev
     while cur != 0 {
         if let Some((k, _)) = c.slots[cur].entry {

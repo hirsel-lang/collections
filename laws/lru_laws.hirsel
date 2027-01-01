@@ -318,3 +318,43 @@ fn eviction_and_removal_reuse_slots() -> Result[(), String] {
     }
     Ok(())
 }
+
+@test
+fn first_turnover_reuses_holes_and_preserves_owned_keys() {
+    for cap in [8u64, 9u64, 16u64, 17u64] {
+        let mut c: lru.Lru[String, u64] = lru.with_capacity(cap)
+        for _ in 0u64 .. 2 {
+            for i in 0u64 .. cap {
+                let lru.Inserted = lru.put(mut c, "key-\(i)", i) else {
+                    fail("early displacement")
+                }
+            }
+            assert(lru.is_full(c))
+            assert(lru.remove(mut c, "key-1") == Some(1u64))
+            let lru.Replaced(2) = lru.put(mut c, "key-2", cap) else {
+                fail("expected replacement")
+            }
+            let lru.Inserted = lru.put(mut c, "new", cap + 1) else {
+                fail("a vacant slot was available")
+            }
+            let lru.Evicted(key: old, value: 0) = lru.put(mut c, "next", cap + 2) else {
+                fail("expected the oldest entry")
+            }
+            assert(old == "key-0" && lru.len(c) == cap)
+            let keys = lru.keys_mru(c)
+            assert(keys[0] == "next" && keys[1] == "new" && keys[2] == "key-2")
+            for i in 3u64 .. cap {
+                assert(keys[i] == "key-\(cap + 2 - i)")
+            }
+            assert(option.copied(lru.peek(c, "key-2")) == Some(cap))
+            lru.clear(mut c)
+            assert(lru.is_empty(c) && lru.capacity(c) == cap)
+        }
+    }
+
+    let mut sparse: lru.Lru[u64, u64] = lru.with_capacity(int.U64_MAX)
+    for i in 0u64 .. 32 {
+        let _ = lru.put(mut sparse, i, i)
+    }
+    assert(lru.len(sparse) == 32 && !lru.is_full(sparse))
+}
