@@ -1,0 +1,242 @@
+/// Exact hash reduction in a bounded workspace. Equal keys are combined where
+/// they first landed. When the workspace fills, the groups are written as one
+/// sorted run and the table starts empty. A stream whose groups fit never sorts
+/// or touches scratch.
+pub opaque type Reducer {
+    sorter: Sorter,
+    index: List[u64],
+    max_index: u64,
+    records: u64,
+}
+
+/// One record in a caller-owned buffer. The key is data[start .. end] and the
+/// fixed-width value follows it. Equal keys need equal hashes. Any quality of
+/// hash is exact, but all 64 bits should vary.
+pub type Row: plain + cross {
+    hash: u64,
+    start: u64,
+    end: u64,
+}
+
+const INDEX_OFFSET: u64 = 0xffffffffff
+
+const FIRST_INDEX: u64 = 1024
+
+// A group costs its framed record, 16 bytes of slots and its index share. The
+// index doubles, so its budget covers the old and new lists together.
+fn reduce_layout(c: Config) -> Result[(Layout, u64), Fault] {
+    let base = layout(c, 0, 0)?
+    let available = base.raw + base.slots * 16
+    let entries = order.min(available / 48, 1u64 << 32)
+    if entries < 4 {
+        return Error(InvalidConfig)
+    }
+    let index = 1u64 << (63 - int.widen::[u32, u64](int.leading_zeros(entries)))
+    let slots = index / 4 * 3
+    let raw = order.min(available - index * 12 - slots * 16, INDEX_OFFSET)
+    Ok((Layout(window: base.window, raw: raw, slots: slots), index))
+}
+
+/// The largest combined key and value, in bytes, a reducer with this
+/// configuration accepts.
+pub fn max_reduced_bytes(c: Config) -> Result[u64, Fault] {
+    let (l, _) = reduce_layout(c)?
+    Ok(order.min(l.window, l.raw) - 8)
+}
+
+pub fn open_reducer(scratch: Dir, config: Config) -> Result[Reducer, Fault] {
+    let (l, max_index) = reduce_layout(config)?
+    let sorter = open_layout(scratch, config, l)?
+    let mut index: List[u64] = list.new()
+    let n = order.min(max_index, FIRST_INDEX)
+    list.try_reserve(mut index, n) ?=> |c| Allocation(c)
+    list.fill(mut index, n, 0u64)
+    Ok(Reducer(sorter: take sorter, index: take index, max_index: max_index, records: 0))
+}
+
+fn index_tag(hash: u64) -> u64 noalloc {
+    (hash >> 34) << 40
+}
+
+fn index_insert(mut index: List[u64], hash: u64, start: u64) noalloc {
+    let mask = list.len(index) - 1
+    let mut at = hash & mask
+    while index[at] != 0 limit mask + 1 {
+        at = (at + 1) & mask
+    }
+    index[at] = index_tag(hash) | (start + 1)
+}
+
+// While the reducer fills, ties holds the hash of each slot. Sorting a run
+// reuses it as scratch.
+fn grow_index(mut r: Reducer) -> Result[(), Fault] {
+    let n = list.len(r.index) * 2
+    let mut wider: List[u64] = list.new()
+    list.try_reserve(mut wider, n) ?=> |c| Allocation(c)
+    list.fill(mut wider, n, 0u64)
+    for i in 0u64 .. list.len(r.sorter.slots) {
+        index_insert(mut wider, r.sorter.ties[i], r.sorter.slots[i])
+    }
+    r.index = take wider
+    Ok(())
+}
+
+fn flush_groups(mut r: Reducer) -> Result[(), Fault] {
+    flush(mut r.sorter)?
+    list.clear(mut r.sorter.ties)
+    let n = list.len(r.index)
+    list.clear(mut r.index)
+    list.fill(mut r.index, n, 0u64)
+    Ok(())
+}
+
+fn add_group(mut r: Reducer, hash: u64, key: Bytes, value: Bytes) -> Result[(), Fault] {
+    let limit = order.min(r.sorter.layout.window, r.sorter.layout.raw) - 8
+    if list.len(key) > limit || list.len(value) > limit - list.len(key) {
+        return Error(RecordLimit(limit))
+    }
+    let size = 8 + list.len(key) + list.len(value)
+    let used = list.len(r.sorter.slots)
+    if used == r.sorter.layout.slots || size > r.sorter.layout.raw - list.len(r.sorter.data) {
+        flush_groups(mut r)?
+    } else if used + 1 > list.len(r.index) / 4 * 3 {
+        grow_index(mut r)?
+    }
+    let start = list.len(r.sorter.data)
+    begin(mut r.sorter, list.len(key), list.len(value))?
+    list.append(mut r.sorter.data, key)
+    list.append(mut r.sorter.data, value)
+    list.push(mut r.sorter.ties, hash)
+    index_insert(mut r.index, hash, start)
+    Ok(())
+}
+
+// Ok(true) combined the value into an existing group.
+fn combine_group(
+    mut r: Reducer,
+    hash: u64,
+    key: Bytes,
+    value: Bytes,
+    combine: scoped fn(mut Bytes, u64, Bytes),
+) -> Result[bool, Fault] {
+    let mask = list.len(r.index) - 1
+    let tag = index_tag(hash)
+    let mut at = hash & mask
+    while r.index[at] != 0 limit mask + 1 {
+        let entry = r.index[at]
+        if entry & ~INDEX_OFFSET == tag {
+            let start = (entry & INDEX_OFFSET) - 1
+            if row_key(r.sorter.data, start) == key {
+                if key_size(r.sorter.data, start + 4) != list.len(value) {
+                    return Error(WrongWidth)
+                }
+                combine(mut r.sorter.data, start + 8 + list.len(key), value)
+                return Ok(true)
+            }
+        }
+        at = (at + 1) & mask
+    }
+    Ok(false)
+}
+
+fn prefetch_group(r: Reducer, hash: u64) noalloc {
+    let entry = r.index[hash & (list.len(r.index) - 1)]
+    if entry != 0 {
+        list.prefetch(r.sorter.data, (entry & INDEX_OFFSET) - 1)
+    }
+}
+
+/// Add a batch. combine(data, at, value) folds value into the equal-width value
+/// at data[at ..] and must be commutative and associative. A failure poisons
+/// the reducer.
+pub fn reduce(
+    mut r: Reducer,
+    data: Bytes,
+    rows: List[Row],
+    width: u64,
+    combine: scoped fn(mut Bytes, u64, Bytes),
+) -> Result[(), Fault] {
+    if r.sorter.poisoned {
+        return Error(Poisoned)
+    }
+    r.sorter.poisoned = true
+    let n = list.len(rows)
+    for i in 0u64 .. n {
+        if i + 24 < n {
+            list.prefetch(r.index, rows[i + 24].hash & (list.len(r.index) - 1))
+        }
+        if i + 8 < n {
+            prefetch_group(r, rows[i + 8].hash)
+        }
+        let row = rows[i]
+        let key = list.slice(data, row.start, row.end)
+        let value = list.slice(data, row.end, row.end + width)
+        if !combine_group(mut r, row.hash, key, value, combine)? {
+            r.sorter.poisoned = false
+            let added = add_group(mut r, row.hash, key, value)
+            r.sorter.poisoned = true
+            added?
+        }
+    }
+    r.records += n
+    r.sorter.poisoned = false
+    Ok(())
+}
+
+type Pending[A] {
+    state: A,
+    key: Bytes,
+    value: Bytes,
+    held: bool,
+}
+
+/// Visit every key once with its combined value. Keys arrive in ascending order
+/// only when the stats report a run. Stats.rows counts input records.
+pub fn drain_reduced[A, E](
+    take input: Reducer,
+    take initial: A,
+    combine: scoped fn(mut Bytes, u64, Bytes),
+    visit: scoped fn(mut A, Bytes, Bytes) -> Result[(), E],
+) -> Result[(A, Stats), DrainError[E]] {
+    let Reducer(sorter: take s, index: take index, max_index: _, records) = take input
+    drop(take index)
+    if s.poisoned {
+        return Error(Sort(Poisoned))
+    }
+    let mut state = take initial
+    if option.is_none(s.tape) {
+        for start in s.slots {
+            visit(mut state, row_key(s.data, start), row_value(s.data, start)) ?=> |e| Visit(take e)
+        }
+        let mut stats = s.stats
+        stats.rows = records
+        stats.groups = list.len(s.slots)
+        return Ok((take state, stats))
+    }
+    let mut p = Pending(state: take state, key: [], value: [], held: false)
+    let mut stats = drain(
+        take s,
+        mut p,
+        scoped fn(mut p: Pending[A], key: Bytes, value: Bytes, first: bool) -> Result[(), E] {
+            if !first {
+                combine(mut p.value, 0, value)
+                return Ok(())
+            }
+            if p.held {
+                visit(mut p.state, p.key, p.value)?
+            }
+            list.clear(mut p.key)
+            list.append(mut p.key, key)
+            list.clear(mut p.value)
+            list.append(mut p.value, value)
+            p.held = true
+            Ok(())
+        },
+    )?
+    if p.held {
+        visit(mut p.state, p.key, p.value) ?=> |e| Visit(take e)
+    }
+    stats.rows = records
+    let Pending(state: take done, key: _, value: _, held: _) = take p
+    Ok((take done, stats))
+}
