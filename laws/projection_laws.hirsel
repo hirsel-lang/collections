@@ -152,3 +152,86 @@ fn overflow_refuses_the_first_bad_row() {
     }
     assert(i == 2)
 }
+
+fn owned_region(s: Sale) -> String {
+    clone(s.region)
+}
+
+fn same_hash(_key: String) -> u64 {
+    0xffffffffffffffff
+}
+
+@test
+fn ordered_hash_collisions_preserve_first_keys_and_early_errors() {
+    let mut rows: List[Sale] = []
+    for round in 0u64 .. 4 {
+        for k in 0u64 .. 35 {
+            let id = if round == 1 {
+                34 - k
+            } else {
+                k
+            }
+            list.push(mut rows, Sale(region: "region-\(id)", product: id, units: round + 1))
+        }
+    }
+    let empty: List[Sale] = []
+    assert(list.is_empty(projection.group_hashed(empty, 100, owned_region, same_hash)))
+    let ordinary = projection.group_by(rows, 0, owned_region)
+    for hint in [0u64, 1u64, 8u64, 16u64, 17u64, 35u64, 500u64] {
+        let groups = projection.group_hashed(rows, hint, owned_region, same_hash)
+        assert(list.len(groups) == 35 && list.len(ordinary) == 35)
+        for k in 0u64 .. 35 {
+            assert(groups[k].key == ordinary[k].key && groups[k].value == ordinary[k].value)
+            assert(groups[k].key == "region-\(k)")
+            assert(groups[k].value == [k, 69 - k, 70 + k, 105 + k])
+        }
+        let mut seeds = 0u64
+        let mut seen = 0u64
+        let totals = result
+            .unwrap(projection.fold_hashed(
+            rows,
+            hint,
+            owned_region,
+            same_hash,
+            scoped fn(key: String) -> u64 {
+                assert(key == "region-\(seeds)")
+                seeds += 1
+                0
+            },
+            scoped fn(mut state: u64, i: u64, s: Sale) -> Result[(), ()] {
+                assert(i == seen)
+                seen += 1
+                state = 10 * state + s.units
+                Ok(())
+            },
+        ))
+        assert(seeds == 35 && seen == 140 && list.len(totals) == 35)
+        for k in 0u64 .. 35 {
+            assert(totals[k].key == groups[k].key && totals[k].value == 1234)
+        }
+        let mut projected = 0u64
+        let failed = projection.fold_hashed(
+            rows,
+            hint,
+            scoped fn(s: Sale) -> String {
+                projected += 1
+                clone(s.region)
+            },
+            same_hash,
+            fn(_k: String) -> u64 {
+                0
+            },
+            fn(mut state: u64, i: u64, s: Sale) -> Result[(), u64] {
+                if i == 35 {
+                    return Error(s.product)
+                }
+                state += 1
+                Ok(())
+            },
+        )
+        let Error(id) = failed else {
+            fail("expected a refusal on the first repeated row")
+        }
+        assert(projected == 36 && id == 34)
+    }
+}

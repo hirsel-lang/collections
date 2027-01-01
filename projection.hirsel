@@ -71,21 +71,119 @@ pub fn fold_ordered[T, K: key + shareable, A, E](
     let mut groups: List[Group[K, A]] = list.with_capacity(capacity)
     let mut last = 0u64
     for i in 0u64 .. list.len(rows) {
+        let row = view rows[i]
+        let key = project(row)
+        let next = list.len(groups)
+        if next > 0 && groups[last].key == key {
+            step(mut groups[last].value, i, row)?
+            continue
+        }
+        // With mostly repeated keys, look up the position before cloning.
+        if next < i / 2 {
+            if let Some(found) = map.get(index, key) {
+                last = found
+                step(mut groups[last].value, i, row)?
+                continue
+            }
+        }
+        let at = map.update_or_insert(mut index, clone(key), next, position)
+        if at == next {
+            let value = seed(key)
+            list.push(mut groups, Group(key: take key, value: take value))
+        }
+        last = at
+        step(mut groups[at].value, i, row)?
+    }
+    Ok(take groups)
+}
+
+fn empty_positions[K](_key: K) -> List[u64] {
+    list.new()
+}
+
+fn add_position[T](mut positions: List[u64], i: u64, _row: T) -> Result[(), ()] {
+    list.push(mut positions, i)
+    Ok(())
+}
+
+/// Return source positions per key. Read rows through these positions on the same input.
+/// Both keys and positions within each group retain their encounter order.
+pub fn group_by[T, K: key + shareable](
+    rows: List[T],
+    hint: u64,
+    project: scoped fn(T) -> K,
+) -> List[Group[K, List[u64]]] {
+    result.unwrap(fold_ordered(rows, hint, project, empty_positions, add_position))
+}
+
+/// As fold_ordered, using a compact index of group positions. Equal keys
+/// must hash alike. A hash match also compares the full key. Hashing may
+/// be skipped, including when a zero hint selects the ordinary index.
+pub fn fold_hashed[T, K: key + shareable, A, E](
+    rows: List[T],
+    hint: u64,
+    project: scoped fn(T) -> K,
+    hash: scoped fn(K) -> u64,
+    seed: scoped fn(K) -> A,
+    step: scoped fn(mut A, u64, T) -> Result[(), E],
+) -> Result[List[Group[K, A]], E] {
+    let capacity = order.min(hint, list.len(rows))
+    if capacity == 0 || capacity > 0x80000000 {
+        return fold_ordered(rows, hint, project, seed, step)
+    }
+    // A word holds the one-based group number in the low bits and a hash tag
+    // above it. Zero is vacant. Only the first capacity groups can claim slots.
+    let size = int.next_power_of_two(capacity * 2)
+    let mask = size - 1
+    let mut slots: List[u32] = list.with_capacity(size)
+    list.fill(mut slots, size, 0u32)
+    let mut extra: Map[K, u64] = map.new()
+    let mut groups: List[Group[K, A]] = list.with_capacity(capacity)
+    let mut last = 0u64
+    for i in 0u64 .. list.len(rows) {
         let key = project(rows[i])
         let next = list.len(groups)
-        let at = if next > 0 && groups[last].key == key {
-            last
-        } else if next < i / 2 {
-            // Most keys so far were seen before, so look before copying this one.
-            match option.copied(map.get(index, key)) {
-                Some(found) => found,
-                None => {
-                    map.insert(mut index, clone(key), next)
-                    next
-                },
+        if next > 0 && groups[last].key == key {
+            step(mut groups[last].value, i, rows[i])?
+            continue
+        }
+        let h = hash(key) & 0xffffffff
+        let tag = h & ~mask
+        let first = h & mask
+        let word: u64 = int.widen(slots[first])
+        let at = if word == 0 {
+            if next < capacity {
+                slots[first] = int.narrow(tag | (next + 1))
+                next
+            } else {
+                overflow(mut extra, key, next)
             }
+        } else if word & ~mask == tag && groups[(word & mask) - 1].key == key {
+            (word & mask) - 1
         } else {
-            map.update_or_insert(mut index, clone(key), next, position)
+            let mut slot = first
+            loop {
+                slot += 1
+                let at = slot & mask
+                let held: u64 = int.widen(slots[at])
+                if held == 0 {
+                    if next < capacity {
+                        slots[at] = int.narrow(tag | (next + 1))
+                        break next
+                    }
+                } else {
+                    if held & ~mask == tag {
+                        let j = (held & mask) - 1
+                        if groups[j].key == key {
+                            break j
+                        }
+                    }
+                    if slot < first + 15 {
+                        continue
+                    }
+                }
+                break overflow(mut extra, key, next)
+            }
         }
         if at == next {
             let value = seed(key)
@@ -97,23 +195,22 @@ pub fn fold_ordered[T, K: key + shareable, A, E](
     Ok(take groups)
 }
 
-/// Return source positions per key. Read rows through these positions on the same input.
-/// Both keys and positions within each group retain their encounter order.
-pub fn group_by[T, K: key + shareable](
+// A probe visits at most 16 slots. A key sent here always returns here
+// because slots never move or become vacant and the group count never falls.
+fn overflow[K: key + shareable](mut extra: Map[K, u64], key: K, next: u64) -> u64 {
+    if let Some(i) = map.get(extra, key) {
+        return i
+    }
+    map.insert(mut extra, clone(key), next)
+    next
+}
+
+/// As group_by, with the same stable hash requirement as fold_hashed.
+pub fn group_hashed[T, K: key + shareable](
     rows: List[T],
     hint: u64,
     project: scoped fn(T) -> K,
+    hash: scoped fn(K) -> u64,
 ) -> List[Group[K, List[u64]]] {
-    result.unwrap(fold_ordered(
-        rows,
-        hint,
-        project,
-        fn(_key: K) -> List[u64] {
-            list.new()
-        },
-        fn(mut positions: List[u64], i: u64, _row: T) -> Result[(), ()] {
-            list.push(mut positions, i)
-            Ok(())
-        },
-    ))
+    result.unwrap(fold_hashed(rows, hint, project, hash, empty_positions, add_position))
 }

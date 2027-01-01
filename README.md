@@ -46,6 +46,12 @@ for an empty set, `count` for its u64 cardinality, which adds up the chunks,
   `Inserted | Replaced(V) | Evicted(key, value) | Rejected(key, value)`),
   `remove`, `pop_lru`, `contains`, `len`, `capacity`, `is_empty`, `is_full`,
   `clear`, `keys_mru`, and `keys_lru`.
+- **`projection`** groups rows or folds values in first-seen key order.
+  Use `group_by` or `fold_ordered` for general keys. When a stable hash
+  is available, pass it after the projector to `group_hashed` or
+  `fold_hashed`. Equal keys must hash alike. The index compares complete
+  keys on collisions and falls back to a map for long probes or excess
+  groups. A zero capacity hint uses the ordered map throughout.
 - **`heap`** extends the toolchain's binary min-heap `heap.Heap[T]` for ordered
   values. Use core `heap.new`, `push`, `pop`, `peek` and `len` with the same queue.
   `replace` inserts and returns the previous minimum, or `None` if empty.
