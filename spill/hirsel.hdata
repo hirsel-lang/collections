@@ -13,11 +13,10 @@ pkg_v1.Workspace(
             ("tape.hirsel", "spill"),
             ("merge.hirsel", "spill"),
             ("join.hirsel", "spill"),
-        ("reduce.hirsel", "spill"),
         ],
         dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
         tests: Some(Tests(
-            sources: [("laws/sort.hirsel", "spill"), ("laws/equijoin.hirsel", "spill"), ("laws/reduce.hirsel", "spill")],
+            sources: [("laws/sort.hirsel", "spill"), ("laws/equijoin.hirsel", "spill")],
             root_limit: Some(268435456),
             grants: [Dir(".")],
             runs: [],

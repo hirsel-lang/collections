@@ -1,4 +1,4 @@
-# Stable external sort, hash reduction and inner equijoin
+# Stable external sort and inner equijoin
 
 `hirsel.ai/spill@1` orders a stream of byte records and feeds consecutive
 equal keys to one reducer. The caller supplies a scratch `Dir`, workspace
@@ -44,35 +44,6 @@ drains reject incompatible byte widths with `Sort(WrongWidth)`. A failed
 push poisons the sorter. Discard it. A drain consumes the sorter, returning
 `Stats`, `Sort(Fault)` or `Visit(E)`. Errors stop delivery immediately.
 Changes the reducer already made remain visible to the caller.
-
-## Reduce by hash
-
-Use a `Reducer` when equal keys fold into a fixed-width state and the order of
-first delivery does not matter. `open_reducer(scratch, config)` takes the
-sorter's configuration. `reduce(mut r, data, rows, width, combine)` adds a batch
-of records from one caller-owned buffer. Each `Row` names a key's hash and
-bounds, and its `width`-byte value follows the key. `combine(data, at, value)`
-folds a value into the one at `data[at ..]`. It must be commutative and
-associative. `drain_reduced(take r, take state, combine, visit)` visits each
-distinct key once.
-
-Equal keys combine where they first landed, so memory follows the number of
-distinct keys instead of the number of records. If every key fits, nothing is
-sorted and no scratch is used. Delivery then follows first appearance. When the
-workspace fills, the groups are written as one sorted run and the table starts
-empty. Delivery then merges the runs in ascending key order.
-
-Equal keys must have equal hashes. Collisions cost comparisons and never change
-the result. The record arena, 16 bytes of slots per group and the index all fit
-in `memory_bytes`, including both copies of the index while it doubles.
-`max_reduced_bytes(config)` returns the largest combined key and value. Unequal
-value widths for one key return `WrongWidth`. Any failure poisons the reducer.
-
-`Stats.rows` counts the records passed to `reduce`. `Stats.groups` counts
-distinct keys. The remaining counters describe scratch as they do for a sort.
-
-Use one reducer per worker and route each key to one worker by its hash. Keys
-then never meet across workers and the results concatenate.
 
 ## Join two streams
 
