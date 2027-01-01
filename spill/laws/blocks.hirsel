@@ -1,0 +1,31 @@
+@test
+fn blocks_come_back_whole_in_any_order_within_the_budget(d: Dir) {
+    let mut f = result.unwrap(open_blocks(d, 6000))
+    let mut all: Bytes = []
+    let mut starts: List[u64] = []
+    for i in 0u64 .. 40 {
+        let mut block: Bytes = []
+        for j in 0u64 .. i * 7 {
+            list.push(mut block, int.truncate(i * 31 + j * 5))
+        }
+        list.push(mut starts, result.unwrap(append_block(mut f, block)))
+        list.append(mut all, block)
+    }
+    let mut out: Bytes = [9, 9, 9]
+    for turn in 0u64 .. 40 {
+        let i = turn * 17 % 40
+        result.unwrap(read_block(mut f, starts[i], i * 7, mut out))
+        assert(out == list.slice(all, starts[i], starts[i] + i * 7), "block \(i)")
+    }
+    let rest = 6000 - list.len(all)
+    let Error(ScratchLimit) = append_block(mut f, list.filled(rest + 1, 1u8)) else {
+        fail("passed the budget")
+    }
+    assert(result.unwrap(append_block(mut f, list.filled(rest, 2u8))) == list.len(all))
+    result.unwrap(read_block(mut f, 0, 6000, mut out))
+    list.append(mut all, list.filled(rest, 2u8))
+    assert(out == all)
+    let Error(Corrupt) = read_block(mut f, 5999, 2, mut out) else {
+        fail("read past the last block")
+    }
+}

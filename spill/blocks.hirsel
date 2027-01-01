@@ -1,0 +1,44 @@
+/// Blocks of bytes in one unlinked file, in the order they were appended.
+pub opaque type BlockFile {
+    input: HostFile,
+    output: HostFile,
+    size: u64,
+    limit: u64,
+}
+
+pub fn open_blocks(scratch: Dir, scratch_bytes: u64) -> Result[BlockFile, Fault] {
+    let (take input, take output) = scratch_pair(scratch)?
+    Ok(BlockFile(input: take input, output: take output, size: 0, limit: scratch_bytes))
+}
+
+/// Returns where the block starts. A refused block leaves the file's size as it was.
+pub fn append_block(mut f: BlockFile, block: Bytes) -> Result[u64, Fault] {
+    let at = f.size
+    if list.len(block) > f.limit - at {
+        return Error(ScratchLimit)
+    }
+    host.write_at(mut f.output, at, block) ?=> |e| Io(e.error)
+    f.size = at + list.len(block)
+    Ok(at)
+}
+
+/// Replaces `out` with the `n` bytes from `at`, which may span blocks.
+pub fn read_block(mut f: BlockFile, at: u64, n: u64, mut out: Bytes) -> Result[(), Fault] {
+    list.clear(mut out)
+    if at > f.size || n > f.size - at {
+        return Error(Corrupt)
+    }
+    list.try_reserve(mut out, n) ?=> |c| Allocation(c)
+    while list.len(out) < n limit n {
+        let got = host.read_at(mut f.input, at + list.len(out), mut out) ?=> |e| Io(e)
+        if got == 0 {
+            return Error(Corrupt)
+        }
+    }
+    list.truncate(mut out, n)
+    Ok(())
+}
+
+pub fn block_bytes(f: BlockFile) -> u64 noalloc {
+    f.size
+}

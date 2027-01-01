@@ -90,6 +90,18 @@ mid-group, and returns `Visit(e)`. I/O counter overflow returns
 `replay_bytes_written` and `peak_scratch_bytes` describe the join.
 The peak includes both stages and counts each shared reservation once.
 
+## Partition without sorting
+
+An aggregation or join that splits rows by hash needs its parts back, not an
+order. `open_blocks(scratch, scratch_bytes)` opens one unlinked file, so hundreds
+of parts need two handles. `append_block(mut f, block)` returns where the block
+starts and `read_block(mut f, at, n, mut out)` replaces `out` with those bytes.
+The caller keeps the places and the meaning of each block. Collect a part in
+memory and append it in blocks of at least 64 KiB. A block that would pass
+`scratch_bytes` fails with `ScratchLimit` and leaves
+the file as it was. `block_bytes(f)` is the length so far. Dropping the file releases
+its space.
+
 ## Bounds and accounting
 
 `config()` supplies 64 MiB of workspace, 64 GiB of scratch file length and
