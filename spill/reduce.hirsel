@@ -22,6 +22,9 @@ const INDEX_OFFSET: u64 = 0xffffffffff
 
 const FIRST_INDEX: u64 = 1024
 
+// Rows between a prefetch and its use.
+const AHEAD: u64 = 16
+
 // A group costs its framed record, 16 bytes of slots and its index share. The
 // index doubles, so its budget covers the old and new lists together.
 fn reduce_layout(c: Config) -> Result[(Layout, u64), Fault] {
@@ -74,7 +77,11 @@ fn grow_index(mut r: Reducer) -> Result[(), Fault] {
     let mut wider: List[u64] = list.new()
     list.try_reserve(mut wider, n) ?=> |c| Allocation(c)
     list.fill(mut wider, n, 0u64)
-    for i in 0u64 .. list.len(r.sorter.slots) {
+    let groups = list.len(r.sorter.slots)
+    for i in 0u64 .. groups {
+        if i + AHEAD < groups {
+            list.prefetch(wider, r.sorter.ties[i + AHEAD] & (n - 1))
+        }
         index_insert(mut wider, r.sorter.ties[i], r.sorter.slots[i])
     }
     r.index = take wider
@@ -162,11 +169,14 @@ pub fn reduce(
     r.sorter.poisoned = true
     let n = list.len(rows)
     for i in 0u64 .. n {
-        if i + 24 < n {
-            list.prefetch(r.index, rows[i + 24].hash & (list.len(r.index) - 1))
+        if i + AHEAD < n {
+            let next = rows[i + AHEAD]
+            list.prefetch(r.index, next.hash & (list.len(r.index) - 1))
+            list.prefetch(data, next.start)
+            list.prefetch(data, next.end)
         }
-        if i + 8 < n {
-            prefetch_group(r, rows[i + 8].hash)
+        if i + AHEAD / 2 < n {
+            prefetch_group(r, rows[i + AHEAD / 2].hash)
         }
         let row = rows[i]
         let key = list.slice(data, row.start, row.end)
