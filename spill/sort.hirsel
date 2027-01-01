@@ -20,7 +20,7 @@ pub type Stats: plain + cross {
     peak_scratch_bytes: u64,
 }
 
-pub type Fault =
+pub type Fault: cross =
     InvalidConfig
     | RecordLimit(u64)
     | ScratchLimit
