@@ -61,8 +61,7 @@ pub fn id[T](p: Packed[T], name: String) -> Option[Id] noalloc {
 }
 
 fn position[T](p: Packed[T], h: Id) -> Option[u64] noalloc {
-    let slot = list.get(p.slots, h.slot)?
-    if slot.token == h.token {
+    if let Some(slot) = list.get(p.slots, h.slot) && slot.token == h.token {
         Some(slot.pos)
     } else {
         None
@@ -124,12 +123,14 @@ pub fn remove[T](mut p: Packed[T], name: String) -> Option[T] {
     let pos = p.slots[slot].pos
     p.slots[slot] = Slot(pos: p.free, token: unique.new())
     p.free = slot
-    let _ = list.swap_remove(mut p.owners, pos)
-    if pos < list.len(p.owners) {
-        let moved = p.owners[pos]
-        p.slots[moved].pos = pos
+    let moved = option.unwrap(list.pop(mut p.owners))
+    let last = option.unwrap(list.pop(mut p.data))
+    if pos == list.len(p.owners) {
+        return Some(take last)
     }
-    Some(list.swap_remove(mut p.data, pos))
+    p.owners[pos] = moved
+    p.slots[moved].pos = pos
+    Some(list.set(mut p.data, pos, take last))
 }
 
 /// Visit borrowed entries in insertion order. Removing and reinserting a

@@ -85,3 +85,46 @@ fn changing_names_hold_at_most_four_live_values() {
         assert(packed.len(p) <= 3 && option.unwrap(packed.get(p, k))[0] == i)
     }
 }
+
+@test
+fn all_removal_positions_preserve_other_handles() {
+    let names: List[String] = ["a", "b", "c", "d", "e"]
+    let mut other: packed.Packed[u64] = packed.new()
+    for i in 0u64 .. list.len(names) {
+        let _ = packed.insert(mut other, names[i], i)
+    }
+    let foreign = option.unwrap(packed.id(other, "e"))
+    for removed in 0u64 .. list.len(names) {
+        let mut p: packed.Packed[String] = packed.new()
+        let mut ids: List[packed.Id] = []
+        for name in names {
+            assert(option.is_none(packed.get_id(p, foreign)))
+            assert(packed.replace_id(mut p, foreign, "foreign") == Error("foreign"))
+            let _ = packed.insert(mut p, name, string.from(name))
+            list.push(mut ids, option.unwrap(packed.id(p, name)))
+        }
+        let name = names[removed]
+        assert(packed.remove(mut p, name) == Some(clone(name)))
+        assert(option.is_none(packed.get_id(p, ids[removed])))
+        assert(packed.insert(mut p, name, "new") == None)
+        assert(option.is_none(packed.get_id(p, foreign)))
+        assert(packed.replace_id(mut p, ids[removed], "stale") == Error("stale"))
+        for i in 0u64 .. list.len(names) {
+            if i == removed {
+                assert(option.is_none(packed.get_id(p, ids[i])))
+                assert(option.unwrap(packed.get(p, names[i])) == "new")
+            } else {
+                assert(option.unwrap(packed.get_id(p, ids[i])) == names[i])
+                assert(packed.replace_id(mut p, ids[i], "replaced") == Ok(clone(names[i])))
+                assert(option.unwrap(packed.get(p, names[i])) == "replaced")
+            }
+        }
+        for key in names {
+            let _ = packed.remove(mut p, key)
+        }
+        assert(packed.len(p) == 0)
+        for id in ids {
+            assert(option.is_none(packed.get_id(p, id)))
+        }
+    }
+}
