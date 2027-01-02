@@ -1,7 +1,7 @@
 //! O(1) bounded Least-Recently-Used (LRU) cache.
 //!
 //! Uses an index-linked arena of entries, each stored with its links, paired with
-//! a `Map[K, u64]` key index: zero raw pointers, zero reference cycles, pure Hirsel value
+//! a `Map[K, u32]` key index: zero raw pointers, zero reference cycles, pure Hirsel value
 //! ownership, and bounded slot storage that never exceeds `cap`.
 //! Inspired by `jeromefroe/lru-rs` and `hashicorp/golang-lru`.
 //!
@@ -19,24 +19,28 @@ pub type PutResult[
     | Rejected(key: K, value: V)
 
 type Slot[K, V]: shareable + send {
-    prev: u64,
-    next: u64,
+    prev: u32,
+    next: u32,
     entry: Option[(K, V)],
 }
 
 pub opaque type Lru[K: key + shareable, V]: shareable + send {
     cap: u64,
-    index: Map[K, u64],
+    index: Map[K, u32],
     slots: List[Slot[K, V]],
-    free: u64,
+    free: u32,
     // Count successful insertions of absent keys, including the first beyond cap.
     until_turnover: u64,
 }
 
-/// An empty bounded LRU cache holding at most `cap` entries.
+// Links take 32 bits, so a slot stays small. Slot zero holds no entry.
+const MOST: u64 = 4294967295
+
+/// An empty bounded LRU cache holding at most `cap` entries, or 4294967295 if `cap` is larger.
 ///
 /// `cap == 0` is valid: all `put` calls return `Rejected(key, value)` and no entries are stored.
 pub fn with_capacity[K: key + shareable, V](cap: u64) -> Lru[K, V] {
+    let cap = std.order.min(cap, MOST)
     let mut slots: List[Slot[K, V]] = list.new()
     list.push(mut slots, Slot(prev: 0, next: 0, entry: None))
     Lru(
@@ -49,7 +53,7 @@ pub fn with_capacity[K: key + shareable, V](cap: u64) -> Lru[K, V] {
 }
 
 /// Detaches a live slot from the recency circle.
-fn detach[K: key + shareable, V](mut c: Lru[K, V], slot: u64) noalloc {
+fn detach[K: key + shareable, V](mut c: Lru[K, V], slot: u32) noalloc {
     let p = c.slots[slot].prev
     let n = c.slots[slot].next
     c.slots[p].next = n
@@ -57,7 +61,7 @@ fn detach[K: key + shareable, V](mut c: Lru[K, V], slot: u64) noalloc {
 }
 
 /// Attaches a detached slot at the MRU front.
-fn attach_front[K: key + shareable, V](mut c: Lru[K, V], slot: u64) noalloc {
+fn attach_front[K: key + shareable, V](mut c: Lru[K, V], slot: u32) noalloc {
     let first = c.slots[0].next
     c.slots[slot].prev = 0
     c.slots[slot].next = first
@@ -66,7 +70,7 @@ fn attach_front[K: key + shareable, V](mut c: Lru[K, V], slot: u64) noalloc {
 }
 
 /// Promotes a live slot to the MRU front in O(1) without moving keys or values.
-fn promote_slot[K: key + shareable, V](mut c: Lru[K, V], slot: u64) noalloc {
+fn promote_slot[K: key + shareable, V](mut c: Lru[K, V], slot: u32) noalloc {
     if c.slots[slot].prev != 0 {
         detach(mut c, slot)
         attach_front(mut c, slot)
@@ -188,7 +192,7 @@ pub fn put[K: key + shareable, V](mut c: Lru[K, V], take key: K, take value: V) 
             }
             list.reserve(mut c.slots, 1)
         }
-        n
+        int.truncate(n)
     }
     // At the first turnover a mostly full cache needs room for live keys,
     // removed keys awaiting compaction and the incoming key. Ask once and

@@ -39,7 +39,7 @@ for an empty set, `count` for its u64 cardinality, which adds up the chunks,
   `drain_to_list`.
 - **`lru`** — O(1) average bounded Least-Recently-Used cache (`Lru[K, V]`).
   Implemented as an index-linked structure-of-arrays arena paired with
-  `Map[K, u64]` — zero raw pointers, zero reference cycles, pure value
+  `Map[K, u32]` — zero raw pointers, zero reference cycles, pure value
   ownership, and bounded slot storage. Provides `with_capacity`, `get`
   and `peek` (both lend the value), `touch`, `with_get_mut`, `put` (returning
   typed `PutResult[K, V]`:
