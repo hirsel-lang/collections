@@ -1,66 +1,22 @@
 name: Publish to Hirsel registry
+
 on:
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Plan releases with hirsel publish --dry-run without requesting OIDC tokens or uploading
+        required: false
+        default: false
+        type: boolean
 
-permissions:
-  id-token: write
-  contents: read
+permissions: {}
 
 jobs:
   publish:
-    runs-on: ubuntu-24.04
-    environment: release
+    uses: hirsel-lang/.github/.github/workflows/publish.yml@main
+    with:
+      packages: '.'
+      dry-run: ${{ inputs.dry_run }}
     permissions:
-      id-token: write
       contents: read
-    steps:
-      - name: Require main
-        run: |
-          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
-            echo "Publishing requires refs/heads/main." >&2
-            exit 1
-          fi
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@2539bbe784d09a2adb3938eebacefaf711d8a0f7
-        with:
-          seed: bootstrap-06efdfa8
-          sha256: 54de663e83a3da9653875764a8c0a6f3f2a17661b27c57430b8de356114b740a
-      - name: Configure the preview registry
-        run: |
-          XDG_CONFIG_HOME="$RUNNER_TEMP/xdg-config"
-          mkdir -p "$XDG_CONFIG_HOME/hirsel"
-          cat > "$XDG_CONFIG_HOME/hirsel/config.hdata" <<'HDATA'
-          user_v1.Config(
-              routes: [
-                  Route(
-                      prefix: HostPrefix("hirsel.ai"),
-                      url: "https://pkg.hirsel.ai",
-                      release_key: "pkg.hirsel.ai/log+ee71224e+AQK3oOLh5Of7WBgCTTtOqAmo3l9ze3UvDU93B+IMUNLm",
-                      status_key: "pkg.hirsel.ai/status+a062169c+AQXYpltyNmd9BNMXU0j8/ZBVYdDsh9mL5FRNcfV+3L0d",
-                      legal_key: "rwdIgW0t0iNMEmbGMP1ITHVmJQVikWfmpSF89kgMimA=",
-                      quorum: Preview,
-                  ),
-              ],
-          )
-          HDATA
-          printf 'XDG_CONFIG_HOME=%s\n' "$XDG_CONFIG_HOME" >> "$GITHUB_ENV"
-      - name: Run the package tests
-        run: hirsel test . --all --frozen --rerun --test-timeout 300 -j 2
-      - id: oidc
-        uses: hirsel-lang/.github/.github/actions/oidc-token-command@2539bbe784d09a2adb3938eebacefaf711d8a0f7
-        with:
-          environment: release
-      - name: Publish the release
-        env:
-          OIDC_SUBJECT: ${{ steps.oidc.outputs.subject }}
-          OIDC_CONTEXT: ${{ steps.oidc.outputs.context }}
-          OIDC_TOKEN_COMMAND: ${{ steps.oidc.outputs.token-command }}
-          SOURCE_COMMIT: ${{ steps.oidc.outputs.source-commit }}
-        run: |
-          hirsel publish \
-            --oidc-subject "$OIDC_SUBJECT" \
-            --oidc-context "$OIDC_CONTEXT" \
-            --oidc-token-command "$OIDC_TOKEN_COMMAND" \
-            --source-commit "$SOURCE_COMMIT"
+      id-token: write
